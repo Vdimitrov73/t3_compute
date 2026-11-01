@@ -3,6 +3,17 @@
 All notable changes to T3 Compute are listed here, newest first.
 
 ---
+## v1.6.3 — 2026-11-01
+- build_assets: accept any *.json distribution file — funds with digits in
+  their ticker (e.g. TDB900) are no longer silently skipped during the
+  prerequisite check or fund auto-discovery
+- build_assets: warn when no account period covers a fund on a record date,
+  instead of silently writing 0 shares for every account
+- compute_t3: missing or non-numeric tax_rates values now raise a clear
+  ValueError naming the required keys, instead of a raw KeyError
+- parse_t3_pdfs: reject an invalid tax year (e.g. FY25) before creating
+  any output folders
+
 ## v1.6.2 — 2026-05-23
 - t3_gui: strip ANSI escape codes in _log_write() — fixes raw color
   codes appearing in GUI log when launched from PowerShell

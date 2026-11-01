@@ -189,10 +189,17 @@ def compute_t3(funds, accounts, tax_rates):
         results : dict  account -> {field -> total_dollars}
         details : dict  account -> list of strings (verbose log)
     """
-    elig_grossup = tax_rates["eligible_div_grossup"]
-    elig_credit  = tax_rates["eligible_div_tax_credit"]
-    ne_grossup   = tax_rates["non_eligible_div_grossup"]
-    ne_credit    = tax_rates["non_eligible_div_tax_credit"]
+    try:
+        elig_grossup = float(tax_rates["eligible_div_grossup"])
+        elig_credit  = float(tax_rates["eligible_div_tax_credit"])
+        ne_grossup   = float(tax_rates["non_eligible_div_grossup"])
+        ne_credit    = float(tax_rates["non_eligible_div_tax_credit"])
+    except (KeyError, TypeError, ValueError):
+        raise ValueError(
+            "config tax_rates must contain eligible_div_grossup, "
+            "eligible_div_tax_credit, non_eligible_div_grossup, "
+            "non_eligible_div_tax_credit as numbers"
+        )
 
     results = {}
     details = {}

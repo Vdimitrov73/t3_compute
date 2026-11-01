@@ -602,6 +602,12 @@ def main():
     pdf_dir  = cfg["pdf_dir"]
     dist_dir = cfg["dist_dir"]
 
+    try:
+        int(tax_year)
+    except (TypeError, ValueError):
+        print(c(RED, f"  ERROR: Invalid tax year {tax_year!r} in config — expected YYYY."))
+        sys.exit(1)
+
     os.makedirs(dist_dir, exist_ok=True)
 
     # Load per-fund metadata (calc_method_override etc.)

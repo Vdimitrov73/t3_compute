@@ -32,12 +32,16 @@ build/
 *.spec
 *.exe
 
+# Local exe build helper (mirrors CI flags, working tree only — never commit)
+build_exe.bat
+
 # Virtual environments
 .env
 .venv
 env/
 venv/
 ENV/
+build_env/
 
 # ── OS / editor clutter ───────────────────────────────────────────────────────
 .DS_Store

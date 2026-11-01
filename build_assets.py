@@ -303,7 +303,7 @@ def main():
         print(c(RED, f"  ERROR: Distributions folder not found: {dist_dir}"))
         print(c(DIM,  "         Run Step 1 (parse_t3_pdfs.py) first."))
         sys.exit(1)
-    dist_jsons = [f for f in os.listdir(dist_dir) if re.match(r'^[A-Z]+\.json$', f)]
+    dist_jsons = [f for f in os.listdir(dist_dir) if f.endswith(".json")]
     if not dist_jsons:
         print(c(RED, f"ERROR: No distribution JSONs found in: {dist_dir}"))
         print(c(DIM,  "         Run Step 1 (parse_t3_pdfs.py) first."))
@@ -318,7 +318,7 @@ def main():
     elif cfg.get("funds"):
         funds = cfg["funds"]
     else:
-        json_files = [f for f in os.listdir(dist_dir) if re.match(r'^[A-Z]+\.json$', f)]
+        json_files = [f for f in os.listdir(dist_dir) if f.endswith(".json")]
         if not json_files:
             print(f"No T3 JSON files found in {dist_dir}")
             print("Run parse_t3_pdfs.py first.")
@@ -424,6 +424,10 @@ def main():
     for fund, fd in fund_data.items():
         for d in fd["dates"]:
             active_account = account_for_date(fd["periods"], d)
+            if active_account is None:
+                print(c(YELLOW, f"  WARNING: No account period covers {fund} on {d}"))
+                print(c(DIM,    f"           Check account_periods.json — all accounts get 0 shares."))
+                warning_count += 1
             for acct in all_accounts:
                 shares = fd["shares"][d] if acct == active_account else 0.0
                 accounts_data[acct][fund].append({
