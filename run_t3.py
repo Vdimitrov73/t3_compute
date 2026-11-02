@@ -110,6 +110,46 @@ def get_config_dir(script_dir):
 
     return script_dir
 
+ACB_TEMPLATE_NAME = "acb_worksheet_template.xlsx"
+
+def find_acb_template(script_dir):
+    """Return the first existing ACB template path, or None."""
+    dirs = []
+    if getattr(sys, "frozen", False):
+        dirs.append(os.path.dirname(os.path.abspath(sys.executable)))
+        if getattr(sys, "_MEIPASS", None):
+            dirs.append(sys._MEIPASS)
+    dirs.append(script_dir)
+    for d in dirs:
+        path = os.path.join(d, ACB_TEMPLATE_NAME)
+        if os.path.exists(path):
+            return path
+    return None
+
+def copy_no_overwrite(src, dst):
+    """Copy src to dst only if dst does not exist. Return True if copied."""
+    os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
+    try:
+        with open(src, "rb") as s, open(dst, "xb") as d:
+            shutil.copyfileobj(s, d)
+    except FileExistsError:
+        return False
+    return True
+
+def ensure_config_template(config_dir, script_dir):
+    """Copy the template into config_dir only. Never touches the ACB spreadsheet path."""
+    dst = os.path.join(config_dir, ACB_TEMPLATE_NAME)
+    if os.path.exists(dst):
+        return dst
+    src = find_acb_template(script_dir)
+    if not src:
+        return None
+    try:
+        copy_no_overwrite(src, dst)
+    except OSError:
+        return None
+    return dst
+
 # ── First-run setup wizard ────────────────────────────────────────────────────
 
 # Known CRA tax rates — stable since 2019
@@ -340,16 +380,20 @@ def run_first_time_setup(script_dir, config_dir, config_path, periods_path, fund
     with open(funds_path, "w") as f:
         json.dump(existing_funds, f, indent=2)
 
-    # ── Copy ACB template if spreadsheet doesn't exist yet ───────────────────
-    template_src = os.path.join(script_dir, "acb_worksheet_template.xlsx")
+    # ── Copy ACB template to the configured path (wizard only) ───────────────
     acb_copied = False
-    if not os.path.exists(acb_path) and os.path.exists(template_src):
-        try:
-            os.makedirs(os.path.dirname(os.path.abspath(acb_path)), exist_ok=True)
-            shutil.copy2(template_src, acb_path)
-            acb_copied = True
-        except Exception:
-            pass
+    template_src = None
+    template_error = None
+    if not os.path.exists(acb_path):
+        template_src = find_acb_template(script_dir)
+        if template_src:
+            try:
+                acb_copied = copy_no_overwrite(template_src, acb_path)
+            except OSError as ex:
+                template_error = str(ex)
+        else:
+            template_error = "template not found"
+    ensure_config_template(config_dir, script_dir)
 
     # ── Summary ───────────────────────────────────────────────────────────────
     _separator()
@@ -359,6 +403,12 @@ def run_first_time_setup(script_dir, config_dir, config_path, periods_path, fund
     print(c(GREEN,  f"     funds.json             {', '.join(funds)}"))
     if acb_copied:
         print(c(GREEN,  f"     acb_worksheet.xlsx     copied from template to {acb_path}"))
+    if template_error:
+        print(c(YELLOW, f"  !  ACB template not copied: {template_error}"))
+        if template_src:
+            print(f"     Copy it manually from: {template_src}")
+        else:
+            print("     Copy acb_worksheet_template.xlsx from the app folder.")
     print()
     print("  Next steps before running the pipeline:")
     print()
@@ -1020,6 +1070,8 @@ def main():
         sys.path.insert(0, script_dir)
 
     config_dir = get_config_dir(script_dir)
+    # Seed the config folder only; never create the configured ACB file here.
+    ensure_config_template(config_dir, script_dir)
     if config_dir not in sys.path:
         sys.path.insert(0, config_dir)
 

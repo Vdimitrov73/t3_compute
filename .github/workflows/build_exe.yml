@@ -52,6 +52,7 @@ jobs:
             --name t3_compute `
             --version-file version.txt `
             --add-data "version.txt;." `
+            --add-data "acb_worksheet_template.xlsx;." `
             --hidden-import tkinter `
             --hidden-import tkinter.ttk `
             --hidden-import tkinter.scrolledtext `

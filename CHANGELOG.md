@@ -3,6 +3,19 @@
 All notable changes to T3 Compute are listed here, newest first.
 
 ---
+## v1.6.4 — 2026-11-02
+- run_t3/t3_gui: locate the ACB template beside the exe first, then in the
+  PyInstaller bundle, then the script folder — fixes first-run template copy
+  in the Microsoft Store/MSIX build
+- copy the template with exclusive-create mode so an existing
+  acb_worksheet.xlsx is never overwritten, even in a race
+- place a copy of acb_worksheet_template.xlsx in Documents\T3Compute at
+  startup/setup, visible via the GUI's Open Config Folder button
+- log startup template-copy failures quietly; show a warning only in the
+  setup wizard, where the template is actually needed
+- show a clear wizard warning when the template cannot be found or copied
+- bundle acb_worksheet_template.xlsx inside the exe as a fallback
+
 ## v1.6.3 — 2026-11-01
 - build_assets: accept any *.json distribution file — funds with digits in
   their ticker (e.g. TDB900) are no longer silently skipped during the

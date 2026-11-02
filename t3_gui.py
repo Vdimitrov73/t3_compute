@@ -693,17 +693,20 @@ class SetupWizard(tk.Toplevel):
                 f"Could not save config files:\n{ex}", parent=self)
             return
 
-        # ── Copy ACB template if not present ──────────────────────────────────
-        template = os.path.join(self._script_dir, "acb_worksheet_template.xlsx")
+        # ── Copy ACB template to the configured path (wizard only) ────────────
         acb_copied = False
-        if not os.path.exists(acb_path) and os.path.exists(template):
-            try:
-                import shutil
-                os.makedirs(os.path.dirname(os.path.abspath(acb_path)), exist_ok=True)
-                shutil.copy2(template, acb_path)
-                acb_copied = True
-            except Exception:
-                pass
+        template_src = None
+        template_error = None
+        if not os.path.exists(acb_path):
+            template_src = _run_t3.find_acb_template(self._script_dir)
+            if template_src:
+                try:
+                    acb_copied = _run_t3.copy_no_overwrite(template_src, acb_path)
+                except OSError as ex:
+                    template_error = str(ex)
+            else:
+                template_error = "template not found"
+        _run_t3.ensure_config_template(self._config_dir, self._script_dir)
 
         # ── Summary messagebox ────────────────────────────────────────────────
         use_pdf = int(year) >= 2025
@@ -733,6 +736,20 @@ class SetupWizard(tk.Toplevel):
             msg += f"\n\nACB template copied to:\n  {acb_path}"
 
         messagebox.showinfo("Setup complete", msg, parent=self)
+        if template_error:
+            if template_src:
+                detail = (
+                    f"Could not copy the ACB template to:\n  {acb_path}\n\n"
+                    f"{template_error}\n\n"
+                    f"You can copy it manually from:\n  {template_src}"
+                )
+            else:
+                detail = (
+                    "The ACB template file could not be found.\n\n"
+                    "Copy acb_worksheet_template.xlsx from the app's installation\n"
+                    "folder or the download package, then update the ACB path."
+                )
+            messagebox.showwarning("ACB template", detail, parent=self)
         self.destroy()
         self._on_complete()
 
@@ -766,6 +783,13 @@ class T3App(tk.Tk):
 
         # Build UI
         self._build_ui()
+
+        # Seed the config folder only; never create the configured ACB file here.
+        # A failed copy is logged quietly - the wizard is the only place that warns.
+        if not _run_t3.ensure_config_template(self._config_dir, self._script_dir):
+            self._log_write(
+                f"Note: ACB template not available in {self._config_dir}\n")
+
         self._center()
         self._poll_log()
 
