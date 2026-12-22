@@ -3,6 +3,41 @@
 All notable changes to T3 Compute are listed here, newest first.
 
 ---
+## v1.6.5 — 2026-12-22
+**Fixed**
+- configure_utf8_stdio (t3_colors) called from every entry point reconfigures
+  stdout/stderr to UTF-8, preventing UnicodeEncodeError crashes when output is
+  piped or redirected on Windows
+- run_t3 --all and the interactive all-steps option stop at the first step
+  returning warnings (no "All steps completed", no --export, non-zero exit)
+- t3_gui: Run All stops on the first warning step; Step 3 no longer loops
+  forever on the auto-answered input prompt when a fund/year is missing from
+  account_periods.json — build_assets fails with exit 1 and a clear message
+- update_acb: user abort at the year-boundary confirmation now exits 1
+- account and distribution JSON files are written with explicit UTF-8 encoding
+- compute_t3: corrected prerequisite message to "Run Step 3 (build_assets.py)"
+- parse_t3_pdfs: support multi-page PDFs; case-insensitive RATE/PERCENT
+  detection across all pages with component-sum sanity warning (exit 2);
+  mode-based PERCENT cash/non-cash conversion; XLS column loop warns and
+  continues on zero/blank totals instead of truncating later columns
+- update_acb: atomic ACB workbook save via temp file + os.replace; on save
+  failure the temp file is removed, the timestamped backup is restored and the
+  step exits 1
+
+**Changed**
+- test_pipeline.py is now tracked in git
+- pinned dependencies in requirements.txt and requirements-build.txt; setup.bat
+  and build_exe.bat install from them; build_exe.bat bundles
+  acb_worksheet_template.xlsx like CI
+- documentation alignment: CLAUDE.md entry point and config path, README file
+  table, docs/BUILD_EXE.md single --windowed CI build, GitHub release ZIP list
+
+**CI / Testing**
+- GitLab and GitHub workflows run test_pipeline.py -v before building the exe;
+  GitLab test stage runs on branches, merge requests and tags; GitLab build
+  uses explicit venv python paths instead of activate; GitLab release artifacts
+  expire_in never; GitHub workflow adds permissions: contents: write
+
 ## v1.6.4 — 2026-11-02
 - run_t3/t3_gui: locate the ACB template beside the exe first, then in the
   PyInstaller bundle, then the script folder — fixes first-run template copy

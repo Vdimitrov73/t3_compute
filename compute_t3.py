@@ -52,6 +52,7 @@ except ImportError:
 KNOWN_RATES = {
     "2024": {"eligible_div_grossup": 1.38, "eligible_div_tax_credit": 0.150198},
     "2025": {"eligible_div_grossup": 1.38, "eligible_div_tax_credit": 0.150198},
+    "2026": {"eligible_div_grossup": 1.38, "eligible_div_tax_credit": 0.150198},
 }
 
 def load_config(path="config.json"):
