@@ -931,6 +931,113 @@ class TestExitCodes(unittest.TestCase):
         self.assertEqual(data["account"], account_name)
         self.assertEqual(data["VBAL"][0]["ownedShares"], 100.0)
 
+    def test_parse_t3_percent_small_non_cash_cash_conversion(self):
+        """PERCENT mode must scale small (< 1%) non-cash and cash values by total."""
+        import parse_t3_pdfs
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        class _FakePage:
+            def __init__(self, words):
+                self._words = words
+            def extract_words(self):
+                return self._words
+
+        class _FakePdf:
+            def __init__(self, pages):
+                self.pages = pages
+            def __enter__(self):
+                return self
+            def __exit__(self, *exc):
+                return False
+
+        def w(text, x0, top):
+            return {"text": text, "x0": x0, "top": top}
+
+        words = [
+            w("Distribution", 200, 100), w("1", 230, 100),
+            w("Total Income ($) per unit being", 10, 140), w("1.0", 200, 140),
+            w("R e c o r d", 10, 160), w("2025-04-01", 200, 160),
+            w("P a y m e n t", 10, 180), w("2025-04-15", 200, 180),
+            w("Total Cash Distribution", 10, 200), w("99.5", 200, 200),
+            w("Total Non Cash Distribution", 10, 220), w("0.5", 200, 220),
+            w("21", 10, 240), w("20", 200, 240),
+            w("42", 10, 260), w("80", 200, 260),
+        ]
+        fake_pdf = _FakePdf([_FakePage(words)])
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            with patch("parse_t3_pdfs.pdfplumber.open", return_value=fake_pdf):
+                result = parse_t3_pdfs.extract_distributions(
+                    "fake.pdf", "TEST", calc_method_override="PERCENT")
+
+        dists = result["distributions"]
+        self.assertEqual(len(dists), 1)
+        d = dists[0]
+        self.assertAlmostEqual(d["capitalGains"], 0.2)
+        self.assertAlmostEqual(d["returnOfCapital"], 0.8)
+        self.assertAlmostEqual(d["_nonCashAmount"], 0.005)
+        self.assertAlmostEqual(d["_cashAmount"], 0.995)
+        self.assertFalse(result.get("component_warnings"))
+
+    def test_update_acb_atomic_save_failure_restores_backup(self):
+        """A failed save must clean the temp file, restore backup and exit 1."""
+        import update_acb
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        from openpyxl import Workbook as _Workbook
+
+        template = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "acb_worksheet_template.xlsx")
+        xls_path = os.path.join(self.tmpdir, "acb.xlsx")
+        shutil.copy2(template, xls_path)
+
+        dist_dir = os.path.join(self.tmpdir, "distributions")
+        os.makedirs(dist_dir, exist_ok=True)
+        with open(os.path.join(dist_dir, "VBAL.json"), "w") as f:
+            json.dump(dist_json("VBAL", [
+                dist_entry("2025-05-01", 0.18885, returnOfCapital=0.00036)
+            ]), f)
+
+        config = {
+            "tax_year":        "2025",
+            "year":            "2025",
+            "base_dir":        self.tmpdir,
+            "acb_spreadsheet": xls_path,
+            "funds":           ["VBAL"],
+            "dist_dir":        dist_dir,
+            "col_indices":     {"date": 0, "share_balance": 6},
+        }
+
+        buf = io.StringIO()
+        exit_code = 0
+        with redirect_stdout(buf):
+            with patch("update_acb.load_config", return_value=config):
+                with patch.object(_Workbook, "save", side_effect=OSError("simulated save failure")):
+                    with patch("sys.argv", ["update_acb.py"]):
+                        try:
+                            update_acb.main()
+                        except SystemExit as e:
+                            exit_code = e.code or 0
+
+        output = buf.getvalue()
+        self.assertEqual(exit_code, 1)
+        self.assertIn("ERROR", output)
+        self.assertIn("Restored", output)
+        self.assertFalse(os.path.exists(os.path.join(self.tmpdir, "acb.tmp.xlsx")))
+
+        # Workbook restored to pre-run content: no inserted 2025-May-01 ROC row
+        from openpyxl import load_workbook
+        wb2 = load_workbook(xls_path)
+        ws = wb2["VBAL"]
+        dates = [ws.cell(r, 1).value for r in range(2, ws.max_row + 1)]
+        self.assertNotIn("2025-May-01", dates)
+        bak_files = [f for f in os.listdir(self.tmpdir) if f.endswith(".bak.xlsx")]
+        self.assertTrue(bak_files)
+
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # First-Run Setup Wizard
