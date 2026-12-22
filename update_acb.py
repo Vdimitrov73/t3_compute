@@ -431,7 +431,7 @@ Examples:
         confirm = input(f"  Proceed? [Y/N]: ").strip().upper()
         if confirm != "Y":
             print(c(YELLOW, "Aborted."))
-            sys.exit(0)
+            sys.exit(1)
         print()
 
     # ── Backup ────────────────────────────────────────────────────────────────

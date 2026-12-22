@@ -62,6 +62,8 @@ def parse_args():
     parser.add_argument("--config", default="config.json", help="Path to config.json")
     parser.add_argument("--year",   help="Override tax year in config")
     parser.add_argument("--funds",  nargs="+", help="Override fund list (e.g. --funds VBAL ZCN)")
+    parser.add_argument("--non-interactive", action="store_true",
+                        help="Never prompt for missing account periods; fail with an error instead")
     return parser.parse_args()
 
 def load_account_periods(config_path):
@@ -216,10 +218,31 @@ def get_share_balance_on_date(rows, target_date, col_date, col_share, fund=""):
 
 # ── Account period helpers ────────────────────────────────────────────────────
 
-def get_account_periods(fund, tax_year, all_periods, record_dates):
+def is_non_interactive(args=None):
+    """
+    Return True when interactive prompts must not be used.
+
+    Non-interactive means any of: --non-interactive passed, the
+    T3_NON_INTERACTIVE=1 environment variable set (the GUI worker sets it),
+    or stdin missing / not a TTY (automation, pipes).
+    """
+    if args is not None and getattr(args, "non_interactive", False):
+        return True
+    if os.environ.get("T3_NON_INTERACTIVE") == "1":
+        return True
+    stdin = sys.stdin
+    if stdin is None:
+        return True
+    try:
+        return not stdin.isatty()
+    except Exception:
+        return True
+
+def get_account_periods(fund, tax_year, all_periods, record_dates, non_interactive=False):
     """
     Return list of (start_date, account_name) for a fund.
     Tries account_periods.json first; falls back to interactive prompts if not found.
+    In non-interactive mode a missing entry is a fatal error (exit 1).
     """
     year_periods = all_periods.get(tax_year, {})
     if fund in year_periods:
@@ -227,6 +250,12 @@ def get_account_periods(fund, tax_year, all_periods, record_dates):
                    for p in year_periods[fund]]
         print(f"  Loaded {len(periods)} period(s) from account_periods.json")
         return sorted(periods, key=lambda x: x[0])
+
+    if non_interactive or is_non_interactive():
+        print(c(RED, f"  ERROR: '{fund}' has no account periods configured for {tax_year} in account_periods.json."))
+        print(c(DIM,  f"         Add an entry for \"{tax_year}\" -> \"{fund}\" to account_periods.json,"))
+        print(c(DIM,   "         or run the Setup Wizard to configure it."))
+        sys.exit(1)
 
     # Fall back to interactive
     print(f"  '{fund}' not found in account_periods.json — switching to interactive input.")
@@ -313,6 +342,7 @@ def main():
 
     # Load account periods from account_periods.json
     all_periods = load_account_periods(args.config)
+    non_interactive = is_non_interactive(args)
 
     # Discover funds: use CLI override, else config list, else scan dist_dir for JSONs
     if args.funds:
@@ -361,7 +391,8 @@ def main():
         print(c(CYAN,   f"Processing {fund}  ({len(record_dates)} record date(s))..."))
 
         # Get account periods (from JSON or interactive)
-        periods = get_account_periods(fund, tax_year, all_periods, record_dates)
+        periods = get_account_periods(fund, tax_year, all_periods, record_dates,
+                                      non_interactive=non_interactive)
         if periods is None:
             print(c(DIM,    f"  Skipping {fund}."))
             continue
@@ -446,7 +477,7 @@ def main():
 
         out_path = os.path.join(assets_dir, f"{sanitize_filename(account)}_{tax_year}.json")
 
-        with open(out_path, "w") as f:
+        with open(out_path, "w", encoding="utf-8") as f:
             def json_str(s):
                 return json.dumps(s, ensure_ascii=False)
             lines = ['{\n']

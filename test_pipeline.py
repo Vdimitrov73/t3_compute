@@ -787,6 +787,150 @@ class TestExitCodes(unittest.TestCase):
         self.assertIn("WARNING", buf.getvalue())
         self.assertIn("ctbsext.posttrade.cds.ca", buf.getvalue())
 
+    def test_build_assets_non_interactive_missing_periods_exits_1(self):
+        """Non-interactive mode fails cleanly (exit 1) instead of prompting forever."""
+        import build_assets
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        wb = make_acb_workbook("VBAL", [("2025-Jan-01", "Buy", 30.0, 100)])
+        xls_path = os.path.join(self.tmpdir, "acb.xlsx")
+        wb.save(xls_path)
+
+        dist_dir   = os.path.join(self.tmpdir, "distributions")
+        assets_dir = os.path.join(self.tmpdir, "assets")
+        os.makedirs(dist_dir)
+        os.makedirs(assets_dir)
+
+        with open(os.path.join(dist_dir, "VBAL.json"), "w") as f:
+            json.dump(dist_json("VBAL", [
+                dist_entry("2025-04-01", 0.18885, returnOfCapital=0.00036)
+            ]), f)
+
+        config = {
+            "tax_year":        "2025",
+            "base_dir":        self.tmpdir,
+            "acb_spreadsheet": xls_path,
+            "funds":           ["VBAL"],
+            "dist_dir":        dist_dir,
+            "assets_dir":      assets_dir,
+            "col_indices":     {"date": 0, "share_balance": 6},
+        }
+
+        buf = io.StringIO()
+        exit_code = 0
+        with redirect_stdout(buf):
+            with patch("build_assets.load_config", return_value=config):
+                with patch("build_assets.load_account_periods", return_value={}):
+                    with patch("builtins.input",
+                               side_effect=AssertionError("input() must not be called")):
+                        with patch("sys.argv", ["build_assets.py", "--non-interactive"]):
+                            try:
+                                build_assets.main()
+                            except SystemExit as e:
+                                exit_code = e.code or 0
+
+        output = buf.getvalue()
+        self.assertEqual(exit_code, 1)
+        self.assertIn("account_periods.json", output)
+        self.assertIn("VBAL", output)
+        self.assertIn("2025", output)
+
+    def test_run_all_halts_when_step_exits_2(self):
+        """--all must stop at the first warning step, skip later steps and --export."""
+        import run_t3
+        import parse_t3_pdfs
+        import update_acb
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        step1_calls = []
+        step2_calls = []
+
+        def fake_step1_main():
+            step1_calls.append(1)
+            raise SystemExit(2)
+
+        def fake_step2_main():
+            step2_calls.append(2)
+
+        buf = io.StringIO()
+        exit_code = None
+        with redirect_stdout(buf):
+            with patch("parse_t3_pdfs.main", side_effect=fake_step1_main):
+                with patch("update_acb.main", side_effect=fake_step2_main):
+                    with patch("run_t3.ensure_config_template", return_value=None):
+                        with patch("run_t3._do_export") as mock_export:
+                            with patch("sys.argv", ["run_t3.py", "--all", "--export"]):
+                                try:
+                                    run_t3.main()
+                                except SystemExit as e:
+                                    exit_code = e.code
+
+        output = buf.getvalue()
+        self.assertEqual(exit_code, 1)
+        self.assertEqual(step1_calls, [1])
+        self.assertEqual(step2_calls, [])
+        self.assertFalse(mock_export.called)
+        self.assertNotIn("All steps completed", output)
+        self.assertIn("Step 1", output)
+
+    def test_build_assets_writes_non_ascii_account_json(self):
+        """Account names with non-ASCII characters must be written as valid UTF-8 JSON."""
+        import build_assets
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        account_name = "Épargne-Тест"
+        wb = make_acb_workbook("VBAL", [("2025-Jan-01", "Buy", 30.0, 100)])
+        xls_path = os.path.join(self.tmpdir, "acb.xlsx")
+        wb.save(xls_path)
+
+        dist_dir   = os.path.join(self.tmpdir, "distributions")
+        assets_dir = os.path.join(self.tmpdir, "assets")
+        os.makedirs(dist_dir)
+        os.makedirs(assets_dir)
+
+        with open(os.path.join(dist_dir, "VBAL.json"), "w") as f:
+            json.dump(dist_json("VBAL", [
+                dist_entry("2025-04-01", 0.18885, returnOfCapital=0.00036)
+            ]), f)
+
+        config = {
+            "tax_year":        "2025",
+            "base_dir":        self.tmpdir,
+            "acb_spreadsheet": xls_path,
+            "funds":           ["VBAL"],
+            "dist_dir":        dist_dir,
+            "assets_dir":      assets_dir,
+            "col_indices":     {"date": 0, "share_balance": 6},
+        }
+        periods = {"2025": {"VBAL": [{"start": "2025-01-01", "account": account_name}]}}
+
+        buf = io.StringIO()
+        exit_code = 0
+        with redirect_stdout(buf):
+            with patch("build_assets.load_config", return_value=config):
+                with patch("build_assets.load_account_periods", return_value=periods):
+                    with patch("sys.argv", ["build_assets.py"]):
+                        try:
+                            build_assets.main()
+                        except SystemExit as e:
+                            exit_code = e.code or 0
+
+        self.assertEqual(exit_code, 0)
+
+        files = os.listdir(assets_dir)
+        self.assertEqual(len(files), 1)
+        out_path = os.path.join(assets_dir, files[0])
+        with open(out_path, encoding="utf-8") as f:
+            data = json.load(f)
+        self.assertEqual(data["account"], account_name)
+        self.assertEqual(data["VBAL"][0]["ownedShares"], 100.0)
+
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # First-Run Setup Wizard

@@ -371,12 +371,12 @@ def main():
         sys.exit(1)
     if not os.path.isdir(assets_dir):
         print(f"ERROR: Assets folder not found: {assets_dir}")
-        print("       Run Step 2 (build_assets.py) first.")
+        print("       Run Step 3 (build_assets.py) first.")
         sys.exit(1)
     asset_jsons = glob.glob(os.path.join(assets_dir, "*.json"))
     if not asset_jsons:
         print(f"ERROR: No account JSONs found in: {assets_dir}")
-        print("       Run Step 2 (build_assets.py) first.")
+        print("       Run Step 3 (build_assets.py) first.")
         sys.exit(1)
 
     print(f"Loading distributions from: {dist_dir}")

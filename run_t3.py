@@ -715,6 +715,12 @@ def interactive_mode(args):
         try:
             for step_num in steps_to_run:
                 rc = run_step(step_num, args)
+                if choice == "A" and rc != 0:
+                    print(c(BOLD + YELLOW,
+                            f"\n  Step {step_num} ({STEPS[step_num]['name']}) stopped with warnings — "
+                            "remaining steps were not run."))
+                    print(c(YELLOW, "  Review the warnings above and re-run once resolved."))
+                    break
                 if step_num == 4 and rc is not None:
                     step4_ran_ok = True
         except (SystemExit, Exception):
@@ -1092,14 +1098,26 @@ def main():
         check_and_run_setup(script_dir, config_dir, args)
         interactive_mode(args)
     elif args.all:
+        rc = 0
+        failed_step = None
         try:
             for step_num in (1, 2, 3, 4):
-                run_step(step_num, args)
-            print(c(BOLD + GREEN, "\nAll steps completed."))
-            if args.export:
-                _do_export(args)
+                rc = run_step(step_num, args)
+                if rc != 0:
+                    failed_step = step_num
+                    break
         except (SystemExit, Exception):
             print(c(BOLD + RED, "\nPipeline stopped due to an error."))
+            sys.exit(1)
+        if rc != 0:
+            print(c(BOLD + YELLOW,
+                    f"\nStep {failed_step} ({STEPS[failed_step]['name']}) stopped with warnings — "
+                    "remaining steps were not run."))
+            print(c(YELLOW, "  Review the warnings above and re-run once resolved."))
+            sys.exit(rc)
+        print(c(BOLD + GREEN, "\nAll steps completed."))
+        if args.export:
+            _do_export(args)
     else:
         run_step(args.step, args)
         if args.export and args.step == 4:
