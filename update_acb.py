@@ -282,9 +282,10 @@ def build_roc_rows(dist_json, year):
         elif cap_gains != 0 and not entry.get("capitalGainsDistributedAsCash", False):
             roc_rows.append((d, round(-float(cap_gains), 7)))
 
-    # Sort by date, regular ROC before phantom on same date (positive before negative)
-    roc_rows.sort(key=lambda x: (x[0], x[1] < 0))
-    return roc_rows
+    totals = {}
+    for d, amt in roc_rows:
+        totals[(d, amt < 0)] = totals.get((d, amt < 0), 0.0) + amt
+    return [(d, round(v, 7)) for (d, _), v in sorted(totals.items())]
 
 # ── Core insertion logic ──────────────────────────────────────────────────────
 
@@ -458,6 +459,7 @@ Examples:
         if not os.path.exists(json_path):
             print(c(YELLOW, f"  WARNING: {fund}.json not found in {dist_dir} — skipping."))
             print(c(DIM,    f"           Run Step 1 first."))
+            total_warned += 1
             continue
 
         with open(json_path) as f:
@@ -475,6 +477,7 @@ Examples:
         if fund not in wb.sheetnames:
             print(c(YELLOW, f"  WARNING: Sheet '{fund}' not found in {os.path.basename(acb_path)} — skipping."))
             print(c(DIM,    f"           Sheet names found: {', '.join(wb.sheetnames)}"))
+            total_warned += 1
             continue
 
         ws = wb[fund]

@@ -468,14 +468,27 @@ def main():
                     "ownedShares": shares
                 })
 
+    # Guard against distinct account names that sanitize to the same filename
+    sanitized_owner = {}
+    for account in accounts_data:
+        fname = sanitize_filename(account)
+        if fname in sanitized_owner and sanitized_owner[fname] != account:
+            print(c(RED,  f"  ERROR: Account names '{sanitized_owner[fname]}' and '{account}' "
+                          f"both map to file '{fname}_{tax_year}.json'."))
+            print(c(DIM,  "         Rename one account so the asset JSON files do not overwrite each other."))
+            sys.exit(1)
+        sanitized_owner[fname] = account
+
     # Write one JSON per account
     print()
+    written_files = set()
     for account, funds_data in accounts_data.items():
         output = {"account": account}
         for fund, entries in sorted(funds_data.items()):
             output[fund] = entries
 
-        out_path = os.path.join(assets_dir, f"{sanitize_filename(account)}_{tax_year}.json")
+        out_name = f"{sanitize_filename(account)}_{tax_year}.json"
+        out_path = os.path.join(assets_dir, out_name)
 
         with open(out_path, "w", encoding="utf-8") as f:
             def json_str(s):
@@ -498,7 +511,19 @@ def main():
             lines.append('}')
             f.writelines(lines)
 
+        written_files.add(out_name)
         print(c(GREEN,  f"  Saved: {out_path}"))
+
+    # Remove stale asset JSONs for this tax year that were not regenerated
+    for fname in sorted(os.listdir(assets_dir)):
+        if fname.endswith(f"_{tax_year}.json") and fname not in written_files:
+            stale_path = os.path.join(assets_dir, fname)
+            if os.path.isfile(stale_path):
+                try:
+                    os.remove(stale_path)
+                    print(c(DIM, f"  Removed stale asset JSON: {fname}"))
+                except OSError as ex:
+                    print(c(YELLOW, f"  WARNING: Could not remove stale asset JSON {fname}: {ex}"))
 
     if warning_count > 0:
         print(c(YELLOW, f"\n  WARNING: {warning_count} warning(s) — share balances may be incomplete."))

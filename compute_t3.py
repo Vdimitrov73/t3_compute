@@ -387,6 +387,8 @@ def main():
         if unknown:
             print(f"WARNING: Fund(s) not found in distributions folder: {', '.join(unknown)}")
         funds = {k: v for k, v in funds.items() if k in args.funds}
+    elif cfg.get("funds"):
+        funds = {k: v for k, v in funds.items() if k in cfg["funds"]}
     print(f"  Loaded {len(funds)} fund(s): {', '.join(sorted(funds.keys()))}")
     print(f"  Total distributions: {sum(len(v) for v in funds.values())}")
 

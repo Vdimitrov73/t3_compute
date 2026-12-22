@@ -311,6 +311,8 @@ def extract_distributions(pdf_path, fund_name, calc_method_override=None):
 
             # capitalGainsDistributedAsCash flag
             cash_total = cash_vals.get(col, 0.0)
+            if calc_method == "PERCENT":
+                cash_total = cash_total / 100.0 * dist["total"]
             if dist.get("capitalGains") and cash_total and abs(cash_total - dist["total"]) < 1e-9:
                 dist["capitalGainsDistributedAsCash"] = True
 
@@ -607,6 +609,9 @@ def extract_distributions_from_xls(xls_path, fund_name, calc_method_override=Non
 
         non_cash = cell_float(ROW_NONCASH, col0) or 0.0
         cash_val = cell_float(ROW_CASH,    col0)
+        if method == "PERCENT":
+            non_cash = total * non_cash / 100.0
+            cash_val = None if cash_val is None else total * cash_val / 100.0
         cash     = cash_val if cash_val is not None else total
 
         dist = {
