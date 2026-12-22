@@ -35,9 +35,10 @@ from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 
 try:
-    from t3_colors import c, BOLD, DIM, CYAN, GREEN, YELLOW, RED
+    from t3_colors import c, BOLD, DIM, CYAN, GREEN, YELLOW, RED, configure_utf8_stdio
 except ImportError:
     def c(code, text): return text
+    def configure_utf8_stdio(): pass
     BOLD = DIM = CYAN = GREEN = YELLOW = RED = ""
 
 # ── Formatting constants (must match acb_worksheet_template) ─────────────────
@@ -377,6 +378,7 @@ def insert_roc_rows(ws, roc_rows, existing_roc, year, dry_run, fund):
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 def main():
+    configure_utf8_stdio()
     parser = argparse.ArgumentParser(
         description="Step 2 — Insert ROC rows from T3 pipeline into ACB spreadsheet.",
         formatter_class=argparse.RawDescriptionHelpFormatter,

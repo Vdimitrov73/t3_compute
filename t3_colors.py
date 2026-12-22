@@ -66,3 +66,25 @@ def colorize_detail(line: str) -> str:
             m = matches[-1]
             line = line[:m.start()] + GREEN + m.group() + RESET + line[m.end():]
     return line
+
+
+def configure_utf8_stdio() -> None:
+    """
+    Make stdout/stderr encoding-safe for non-ASCII output.
+
+    On Windows, redirected/piped streams default to the locale codec (e.g.
+    cp1252), which cannot encode the box-drawing and status glyphs used by
+    the pipeline. Reconfigure to UTF-8 with replacement so printing never
+    raises UnicodeEncodeError. Streams without reconfigure() (e.g. the GUI's
+    _QueueWriter) are left untouched.
+    """
+    for stream in (sys.stdout, sys.stderr):
+        if stream is None:
+            continue
+        reconfigure = getattr(stream, "reconfigure", None)
+        if not callable(reconfigure):
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass

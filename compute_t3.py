@@ -40,10 +40,11 @@ import glob
 from datetime import datetime
 from collections import defaultdict
 try:
-    from t3_colors import use_color, c, BOLD, DIM, CYAN, GREEN, YELLOW, RED
+    from t3_colors import use_color, c, BOLD, DIM, CYAN, GREEN, YELLOW, RED, configure_utf8_stdio
 except ImportError:
     def use_color(): return False
     def c(code, text): return text
+    def configure_utf8_stdio(): pass
     BOLD = DIM = CYAN = GREEN = YELLOW = RED = ""
 
 # ── Config ────────────────────────────────────────────────────────────────────
@@ -335,6 +336,7 @@ def print_results(results, details, output_file=None):
 # ── Entry point ───────────────────────────────────────────────────────────────
 
 def main():
+    configure_utf8_stdio()
     args = parse_args()
     cfg  = load_config(args.config)
 

@@ -64,10 +64,11 @@ from datetime import date
 from pathlib import Path
 
 try:
-    from t3_colors import use_color, c, BOLD, DIM, CYAN, GREEN, YELLOW, RED
+    from t3_colors import use_color, c, BOLD, DIM, CYAN, GREEN, YELLOW, RED, configure_utf8_stdio
 except ImportError:
     def use_color(): return False
     def c(code, text): return text
+    def configure_utf8_stdio(): pass
     BOLD = DIM = CYAN = GREEN = YELLOW = RED = ""
 
 # ── Config directory ─────────────────────────────────────────────────────────
@@ -1056,6 +1057,7 @@ def _build_t3_html(results, year):
 
 # ── Entry point ───────────────────────────────────────────────────────────────
 def main():
+    configure_utf8_stdio()
     # ── Hide console window when launched as GUI (frozen exe, no CLI flags) ──
     if getattr(sys, 'frozen', False) and sys.platform == 'win32' and not any(
         a in sys.argv for a in ['--step', '--all', '--export', '--gui', '--help']

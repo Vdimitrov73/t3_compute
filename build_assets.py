@@ -37,9 +37,10 @@ from collections import defaultdict
 from datetime import datetime, date
 
 try:
-    from t3_colors import c, DIM, CYAN, GREEN, YELLOW, RED
+    from t3_colors import c, DIM, CYAN, GREEN, YELLOW, RED, configure_utf8_stdio
 except ImportError:
     def c(code, text): return text
+    def configure_utf8_stdio(): pass
     DIM = CYAN = GREEN = YELLOW = RED = ""
 
 # ── Config ────────────────────────────────────────────────────────────────────
@@ -277,6 +278,7 @@ def sanitize_filename(name):
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 def main():
+    configure_utf8_stdio()
     args = parse_args()
     cfg  = load_config(args.config)
 
