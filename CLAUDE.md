@@ -52,8 +52,8 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Build Notes
 - AppxManifest.xml patching belongs ONLY in the MSIX packaging workflow
 - Never modify .gitlab-ci.yml or build_exe.yml to patch AppxManifest
-- PyInstaller entry point is run_t3.main_gui() for the GUI exe
-- Config files route to %LOCALAPPDATA%\T3Compute\ only in frozen exe mode
+- PyInstaller entry point is run_t3.py; the GUI is launched via t3_gui.main() when frozen with no CLI arguments
+- Config files route to Documents\T3Compute\ only in frozen exe mode
 
 ## Precision Rules (do not change without running regression tests)
 - Box 49 must be rounded to 2dp before deriving Box 50/51

@@ -6,6 +6,9 @@ on:
     tags:
       - 'v*.*.*'
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: windows-latest
@@ -25,7 +28,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install pdfplumber openpyxl xlrd pyinstaller
+          pip install -r requirements-build.txt
           
       # ── 3b. Patch version.txt ─────────────────────────────────────────────
       - name: Patch version.txt
@@ -38,9 +41,13 @@ jobs:
           (Get-Content version.txt) -replace "\(\d+, \d+, \d+, \d+\)", "($v)" | Set-Content version.txt
           (Get-Content version.txt) -replace "\d+\.\d+\.\d+\.0", "$vs" | Set-Content version.txt
 
+      # ── 3c. Run test suite ────────────────────────────────────────────────
+      - name: Run test suite
+        run: python test_pipeline.py -v
+
       # ── 4. Build the executable ───────────────────────────────────────────
       # --onefile        : single self-contained .exe
-      # --console        : keep the console window (this is a CLI tool)
+      # --windowed       : GUI app, no console window
       # --name           : output filename
       # --hidden-import  : modules pdfplumber loads at runtime that
       #                    PyInstaller's static analysis misses
@@ -115,7 +122,7 @@ jobs:
             - **[setup.bat](https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/setup.bat)** — Python users: download this + the source ZIP below, run `setup.bat` to install dependencies
 
             **What's in the ZIP:**
-            `t3_compute.exe`, `README.FIRST.txt`, config templates, ACB spreadsheet template, `README.md`, `BUILD_EXE.md`
+            `t3_compute.exe`, `README.FIRST.txt`, `acb_worksheet_template.xlsx`, `version.txt`
 
             **Getting started (no Python):** unzip anywhere, read `README.FIRST.txt`, fill in the config files, run `t3_compute.exe`.
 
@@ -125,7 +132,7 @@ jobs:
             Windows may show "Windows protected your PC" when you run this file.
             Click **More info → Run anyway**. This warning appears because the
             executable is not signed with a paid EV code signing certificate.
-            See [BUILD_EXE.md](https://github.com/${{ github.repository }}/blob/main/BUILD_EXE.md)
+            See [BUILD_EXE.md](https://github.com/${{ github.repository }}/blob/main/docs/BUILD_EXE.md)
             for details, or build the .exe yourself from source.
 
             ### Verify exe integrity (optional)

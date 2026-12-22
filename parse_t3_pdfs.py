@@ -26,9 +26,10 @@ import re
 import sys
 
 try:
-    from t3_colors import c, BOLD, DIM, CYAN, GREEN, YELLOW, RED
+    from t3_colors import c, BOLD, DIM, CYAN, GREEN, YELLOW, RED, configure_utf8_stdio
 except ImportError:
     def c(code, text): return text
+    def configure_utf8_stdio(): pass
     BOLD = DIM = CYAN = GREEN = YELLOW = RED = ""
 
 # ── Config ────────────────────────────────────────────────────────────────────
@@ -72,6 +73,40 @@ BOX_TO_FIELD = {
     # "G" Other Income is handled separately (label in the PDF is the single letter "G")
 }
 
+# Additive component fields checked against `total` (RATE/PERCENT sanity check).
+# Tax-paid credits and the box-30 "eligible for deduction" memo are not additive.
+_COMPONENT_SUM_FIELDS = (
+    "capitalGains",
+    "actualAmountOfEligibleDividends",
+    "actualAmountOfNonEligibleDividends",
+    "foreignBusinessIncome",
+    "foreignNonBusinessIncome",
+    "otherIncome",
+    "returnOfCapital",
+)
+
+
+def _warn_if_components_mismatch(dist, fund_name, warnings, tol=0.25):
+    """Flag parsed component totals that disagree strongly with `total`.
+
+    A large relative mismatch usually means a RATE-vs-PERCENT misread
+    (e.g. percentages consumed as dollars). Appends a message to warnings
+    and prints a prominent warning; main() turns any warnings into exit 2.
+    """
+    total = float(dist.get("total", 0.0) or 0.0)
+    comp_sum = sum(float(dist.get(f, 0.0) or 0.0) for f in _COMPONENT_SUM_FIELDS)
+    scale = max(abs(total), abs(comp_sum))
+    if scale == 0:
+        return False
+    if abs(comp_sum - total) > tol * scale:
+        msg = (f"component sum {comp_sum:.6f} does not match total {total:.6f} "
+               f"for {dist.get('recordDate', '?')} — possible RATE/PERCENT misread")
+        warnings.append(msg)
+        print(c(RED, f"  WARNING [{fund_name}]: {msg}"))
+        print(c(YELLOW, "           Verify calc_method_override (RATE/PERCENT) for this fund in funds.json."))
+        return True
+    return False
+
 # ── Helpers ───────────────────────────────────────────────────────────────────
 
 def is_number(s):
@@ -102,182 +137,201 @@ def extract_distributions(pdf_path, fund_name, calc_method_override=None):
     calc_method_override: "RATE", "PERCENT", or None (auto-detect from PDF).
     """
     with pdfplumber.open(pdf_path) as pdf:
-        words = pdf.pages[0].extract_words()
+        page_words = [page.extract_words() for page in pdf.pages]
 
-    # Group words into rows with 2px tolerance to handle sub-pixel PDF variation
-    rows = {}
-    for w in words:
-        top = w["top"]
-        key = next((k for k in rows if abs(k - top) <= 1), round(top, 0))
-        rows.setdefault(key, []).append(w)
-    for top in rows:
-        rows[top].sort(key=lambda w: w["x0"])
-    sorted_tops = sorted(rows.keys())
+    if len(page_words) > 1:
+        print(c(YELLOW, f"  NOTE: {fund_name} PDF has {len(page_words)} pages — processing all pages."))
 
-    # ── Detect RATE vs PERCENT mode ───────────────────────────────────────────
+    # Group words into rows per page with ~1px tolerance to handle sub-pixel PDF variation
+    pages_rows = []
+    for words in page_words:
+        rows = {}
+        for w in words:
+            top = w["top"]
+            key = next((k for k in rows if abs(k - top) <= 1), round(top, 0))
+            rows.setdefault(key, []).append(w)
+        for top in rows:
+            rows[top].sort(key=lambda w: w["x0"])
+        pages_rows.append((rows, sorted(rows.keys())))
+
+    # ── Detect RATE vs PERCENT mode (case-insensitive, all pages) ────────────
     if calc_method_override:
         calc_method = calc_method_override.upper()
     else:
         calc_method = "RATE"
+        found = False
+        for rows, sorted_tops in pages_rows:
+            for top in sorted_tops:
+                txt = " ".join(w["text"] for w in rows[top]).upper()
+                if "CALCULATION METHOD" in txt and "PERCENT" in txt:
+                    calc_method = "PERCENT"
+                    found = True
+                    break
+            if found:
+                break
+
+    distributions = []
+    warnings = []
+    dist_x = []   # column x-positions; reused on continuation pages with no header
+
+    for rows, sorted_tops in pages_rows:
+        # ── Find distribution column x-positions ─────────────────────────────
+        page_dist_x = []
         for top in sorted_tops:
-            txt = " ".join(w["text"] for w in rows[top])
-            if "CALCULATION METHOD" in txt and "PERCENT" in txt:
-                calc_method = "PERCENT"
-                break
-
-    # ── Find distribution column x-positions ─────────────────────────────────
-    dist_x = []
-    for top in sorted_tops:
-        rw    = rows[top]
-        texts = [w["text"] for w in rw]
-        if "Distribution" in texts and any(t.isdigit() for t in texts):
-            i = 0
-            while i < len(rw):
-                if rw[i]["text"] == "Distribution" and i+1 < len(rw) and rw[i+1]["text"].isdigit():
-                    dist_x.append(rw[i]["x0"]); i += 2
-                else:
-                    i += 1
-            if dist_x:
-                break
-
-    if not dist_x:
-        return {"name": fund_name, "distributions": []}
-
-    COL_TOL       = 35
-    LEFT_BOUNDARY = dist_x[0] - 10
-
-    def col_of(x0):
-        for i, cx in enumerate(dist_x):
-            if abs(x0 - cx) <= COL_TOL:
-                return i
-        return None
-
-    def values_on_row(top):
-        out = {}
-        for w in rows.get(top, []):
-            if w["x0"] >= LEFT_BOUNDARY:
-                col = col_of(w["x0"])
-                if col is not None and (is_date(w["text"]) or is_number(w["text"])):
-                    out[col] = w["text"]
-        return out
-
-    def find_values_near(label_top, window=5):
-        for t2 in sorted_tops:
-            if abs(t2 - label_top) <= window:
-                v = values_on_row(t2)
-                if v:
-                    return v
-        return {}
-
-    raw = {}  # field -> {col_index: value_str}
-
-    # Track cash and non-cash rows for phantom detection
-    cash_vals     = {}   # col -> float
-    non_cash_vals = {}   # col -> float
-
-    for top in sorted_tops:
-        lw = [w for w in rows[top] if w["x0"] < LEFT_BOUNDARY]
-        if not lw:
+            rw    = rows[top]
+            texts = [w["text"] for w in rw]
+            if "Distribution" in texts and any(t.isdigit() for t in texts):
+                i = 0
+                while i < len(rw):
+                    if rw[i]["text"] == "Distribution" and i+1 < len(rw) and rw[i+1]["text"].isdigit():
+                        page_dist_x.append(rw[i]["x0"]); i += 2
+                    else:
+                        i += 1
+                if page_dist_x:
+                    break
+        if page_dist_x:
+            dist_x = page_dist_x
+        if not dist_x:
             continue
-        label = " ".join(w["text"] for w in lw).strip()
-        parts = label.split()
 
-        # Box-number rows
-        for box, field in BOX_TO_FIELD.items():
-            if parts[0] == box:
+        COL_TOL       = 35
+        LEFT_BOUNDARY = dist_x[0] - 10
+
+        def col_of(x0):
+            for i, cx in enumerate(dist_x):
+                if abs(x0 - cx) <= COL_TOL:
+                    return i
+            return None
+
+        def values_on_row(top):
+            out = {}
+            for w in rows.get(top, []):
+                if w["x0"] >= LEFT_BOUNDARY:
+                    col = col_of(w["x0"])
+                    if col is not None and (is_date(w["text"]) or is_number(w["text"])):
+                        out[col] = w["text"]
+            return out
+
+        def find_values_near(label_top, window=5):
+            for t2 in sorted_tops:
+                if abs(t2 - label_top) <= window:
+                    v = values_on_row(t2)
+                    if v:
+                        return v
+            return {}
+
+        raw = {}  # field -> {col_index: value_str}
+
+        # Track cash and non-cash rows for phantom detection
+        cash_vals     = {}   # col -> float
+        non_cash_vals = {}   # col -> float
+
+        for top in sorted_tops:
+            lw = [w for w in rows[top] if w["x0"] < LEFT_BOUNDARY]
+            if not lw:
+                continue
+            label = " ".join(w["text"] for w in lw).strip()
+            parts = label.split()
+
+            # Box-number rows
+            for box, field in BOX_TO_FIELD.items():
+                if parts[0] == box:
+                    v = values_on_row(top)
+                    if v:
+                        raw[field] = v
+                    break
+
+            # "G" row (Other Income)
+            if label == "G":
                 v = values_on_row(top)
                 if v:
-                    raw[field] = v
-                break
+                    raw["otherIncome"] = v
 
-        # "G" row (Other Income)
-        if label == "G":
-            v = values_on_row(top)
-            if v:
-                raw["otherIncome"] = v
+            # Total Income row
+            if "Total Income ($) per unit being" in label:
+                v = find_values_near(top, window=5)
+                if v:
+                    raw["total"] = v
 
-        # Total Income row
-        if "Total Income ($) per unit being" in label:
-            v = find_values_near(top, window=5)
-            if v:
-                raw["total"] = v
+            # Total Cash Distribution row
+            if "Total Cash Distribution" in label and "Non" not in label:
+                for t2 in sorted_tops:
+                    if abs(t2 - top) <= 5:
+                        for w in rows.get(t2, []):
+                            if w["x0"] >= LEFT_BOUNDARY and is_number(w["text"]):
+                                col = col_of(w["x0"])
+                                if col is not None:
+                                    cash_vals[col] = float(w["text"])
 
-        # Total Cash Distribution row
-        if "Total Cash Distribution" in label and "Non" not in label:
-            for t2 in sorted_tops:
-                if abs(t2 - top) <= 5:
-                    for w in rows.get(t2, []):
-                        if w["x0"] >= LEFT_BOUNDARY and is_number(w["text"]):
-                            col = col_of(w["x0"])
-                            if col is not None:
-                                cash_vals[col] = float(w["text"])
+            # Total Non-Cash Distribution row
+            if "Total Non Cash Distribution" in label:
+                for t2 in sorted_tops:
+                    if abs(t2 - top) <= 5:
+                        for w in rows.get(t2, []):
+                            if w["x0"] >= LEFT_BOUNDARY and is_number(w["text"]):
+                                col = col_of(w["x0"])
+                                if col is not None:
+                                    non_cash_vals[col] = float(w["text"])
 
-        # Total Non-Cash Distribution row
-        if "Total Non Cash Distribution" in label:
-            for t2 in sorted_tops:
-                if abs(t2 - top) <= 5:
-                    for w in rows.get(t2, []):
-                        if w["x0"] >= LEFT_BOUNDARY and is_number(w["text"]):
-                            col = col_of(w["x0"])
-                            if col is not None:
-                                non_cash_vals[col] = float(w["text"])
+            # Record dates
+            if re.search(r"R\s+e\s+c\s+o\s+r\s+d", label):
+                v = find_values_near(top, window=5)
+                if v:
+                    raw["recordDate"] = v
 
-        # Record dates
-        if re.search(r"R\s+e\s+c\s+o\s+r\s+d", label):
-            v = find_values_near(top, window=5)
-            if v:
-                raw["recordDate"] = v
+            # Payment dates
+            if re.search(r"P\s+a\s+y\s+m\s+e\s+n\s+t", label):
+                v = find_values_near(top, window=5)
+                if v:
+                    raw["paymentDate"] = v
 
-        # Payment dates
-        if re.search(r"P\s+a\s+y\s+m\s+e\s+n\s+t", label):
-            v = find_values_near(top, window=5)
-            if v:
-                raw["paymentDate"] = v
+        # ── Assemble one distribution dict per column ─────────────────────────
+        for col in range(len(dist_x)):
+            dist = {}
+            for field, col_vals in raw.items():
+                if col in col_vals:
+                    v = col_vals[col]
+                    dist[field] = v if is_date(v) else float(v)
 
-    # ── Assemble one distribution dict per column ─────────────────────────────
-    distributions = []
-    for col in range(len(dist_x)):
-        dist = {}
-        for field, col_vals in raw.items():
-            if col in col_vals:
-                v = col_vals[col]
-                dist[field] = v if is_date(v) else float(v)
+            if "recordDate" not in dist or "total" not in dist:
+                continue
 
-        if "recordDate" not in dist or "total" not in dist:
-            continue
-
-        # PERCENT mode: convert percentages -> dollar amounts
-        if calc_method == "PERCENT":
-            total = dist["total"]
-            for field in list(dist.keys()):
-                if field not in ("recordDate", "paymentDate", "total"):
-                    dist[field] = dist[field] / 100.0 * total
-
-        # Drop zero fields
-        if dist.get("capitalGains", 0) == 0:
-            dist.pop("capitalGains", None)
-        if dist.get("actualAmountOfNonEligibleDividends", 0) == 0:
-            dist.pop("actualAmountOfNonEligibleDividends", None)
-
-        # capitalGainsDistributedAsCash flag
-        cash_total = cash_vals.get(col, 0.0)
-        if dist.get("capitalGains") and cash_total and abs(cash_total - dist["total"]) < 1e-9:
-            dist["capitalGainsDistributedAsCash"] = True
-
-        # Phantom (non-cash) distribution detection
-        non_cash = non_cash_vals.get(col, 0.0)
-        if non_cash > 0:
-            total_val = dist["total"]
-            cash = cash_vals.get(col, 0.0)
+            # PERCENT mode: convert percentages -> dollar amounts
             if calc_method == "PERCENT":
-                non_cash = (non_cash / 100.0 * total_val) if non_cash > 1 else non_cash
-                cash     = (cash     / 100.0 * total_val) if cash > 1     else cash
-            dist["_cashAmount"]    = cash
-            dist["_nonCashAmount"] = non_cash
+                total = dist["total"]
+                for field in list(dist.keys()):
+                    if field not in ("recordDate", "paymentDate", "total"):
+                        dist[field] = dist[field] / 100.0 * total
 
-        distributions.append(dist)
+            # Drop zero fields
+            if dist.get("capitalGains", 0) == 0:
+                dist.pop("capitalGains", None)
+            if dist.get("actualAmountOfNonEligibleDividends", 0) == 0:
+                dist.pop("actualAmountOfNonEligibleDividends", None)
 
-    return {"name": fund_name, "distributions": distributions}
+            # capitalGainsDistributedAsCash flag
+            cash_total = cash_vals.get(col, 0.0)
+            if dist.get("capitalGains") and cash_total and abs(cash_total - dist["total"]) < 1e-9:
+                dist["capitalGainsDistributedAsCash"] = True
+
+            # Phantom (non-cash) distribution detection
+            non_cash = non_cash_vals.get(col, 0.0)
+            if non_cash > 0:
+                total_val = dist["total"]
+                cash = cash_vals.get(col, 0.0)
+                if calc_method == "PERCENT":
+                    non_cash = non_cash / 100.0 * total_val
+                    cash     = cash     / 100.0 * total_val
+                dist["_cashAmount"]    = cash
+                dist["_nonCashAmount"] = non_cash
+
+            _warn_if_components_mismatch(dist, fund_name, warnings)
+            distributions.append(dist)
+
+    result = {"name": fund_name, "distributions": distributions}
+    if warnings:
+        result["component_warnings"] = warnings
+    return result
 
 
 # ── Excel ACB helper output ───────────────────────────────────────────────────
@@ -530,6 +584,7 @@ def extract_distributions_from_xls(xls_path, fund_name, calc_method_override=Non
             method = "RATE"   # safe default
 
     distributions = []
+    warnings = []
 
     # ── Iterate distribution columns D through Q (up to 14) ──────────────────
     for col0 in range(COL_FIRST, COL_FIRST + 14):
@@ -537,8 +592,14 @@ def extract_distributions_from_xls(xls_path, fund_name, calc_method_override=Non
         payment_date_raw = cell(ROW_PAYMENT, col0)
         total_raw        = cell_float(ROW_TOTAL, col0)
 
-        if record_date_raw is None or total_raw is None:
+        if record_date_raw is None and total_raw is None:
             break   # no more distributions
+        if record_date_raw is None:
+            print(c(YELLOW, f"  WARNING [{fund_name}]: column {col0 + 1} has a total but no record date — skipping."))
+            continue
+        if total_raw is None:
+            print(c(YELLOW, f"  WARNING [{fund_name}]: column {col0 + 1} has a record date but blank/zero total — skipping."))
+            continue
 
         record_date  = parse_xls_date(record_date_raw)
         payment_date = parse_xls_date(payment_date_raw)
@@ -581,14 +642,19 @@ def extract_distributions_from_xls(xls_path, fund_name, calc_method_override=Non
             # Fully cash — cap gains distributed as cash
             dist["capitalGainsDistributedAsCash"] = True
 
+        _warn_if_components_mismatch(dist, fund_name, warnings)
         distributions.append(dist)
 
-    return {"name": fund_name, "distributions": distributions}
+    result = {"name": fund_name, "distributions": distributions}
+    if warnings:
+        result["component_warnings"] = warnings
+    return result
 
 
 # ── Entry point ───────────────────────────────────────────────────────────────
 
 def main():
+    configure_utf8_stdio()
     args = parse_args()
     cfg  = load_config(args.config)
 
@@ -623,6 +689,7 @@ def main():
     print()
 
     skipped = []
+    warned_funds = []
 
     for fund in funds:
         override = funds_meta.get(fund, {}).get("calc_method_override")
@@ -652,6 +719,9 @@ def main():
             print(c(YELLOW, f"  WARNING: Failed to parse {src_type} for {fund}: {e}"))
             skipped.append(fund)
             continue
+
+        if result.get("component_warnings"):
+            warned_funds.append(fund)
 
         if not result["distributions"]:
             print(c(YELLOW,  f"  WARNING: No distributions found for {fund} — file structure may differ"))
@@ -698,7 +768,7 @@ def main():
         }
 
         json_path = os.path.join(dist_dir, f"{fund}.json")
-        with open(json_path, "w") as f:
+        with open(json_path, "w", encoding="utf-8") as f:
             f.write(to_json(clean))
         print(c(GREEN, f"  JSON  -> {json_path}"))
 
@@ -709,6 +779,10 @@ def main():
     if skipped:
         print(c(YELLOW, f"\n  WARNING: {len(skipped)} fund(s) skipped: {', '.join(skipped)}"))
         print(c(YELLOW,  f"  Re-run Step 1 after downloading or fixing the missing files."))
+    if warned_funds:
+        print(c(YELLOW, f"\n  WARNING: {len(warned_funds)} fund(s) had parsed components inconsistent with the stated total: {', '.join(warned_funds)}"))
+        print(c(YELLOW,  "  Verify calc_method_override (RATE/PERCENT) in funds.json and re-run Step 1."))
+    if skipped or warned_funds:
         sys.exit(2)   # non-zero so run_t3.py can detect warnings
 
 if __name__ == "__main__":

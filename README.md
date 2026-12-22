@@ -114,6 +114,9 @@ python run_t3.py --help                          Show all options
 | `update_acb.py` | Step 2 — inserts ROC rows into your ACB spreadsheet |
 | `build_assets.py` | Step 3 — reads ACB spreadsheet → per-account share JSONs |
 | `compute_t3.py` | Step 4 — computes final T3 slip totals |
+| `t3_gui.py` | Graphical interface — `--gui` or double-clicking `t3_compute.exe` |
+| `t3_colors.py` | Shared ANSI colour helpers for terminal output |
+| `test_pipeline.py` | Automated test suite — run `python test_pipeline.py -v` |
 | `setup.bat` | Windows: installs Python dependencies automatically |
 | `config.template.json` | Copy to `config.json` and edit |
 | `account_periods.template.json` | Copy to `account_periods.json` and edit |

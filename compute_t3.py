@@ -40,10 +40,11 @@ import glob
 from datetime import datetime
 from collections import defaultdict
 try:
-    from t3_colors import use_color, c, BOLD, DIM, CYAN, GREEN, YELLOW, RED
+    from t3_colors import use_color, c, BOLD, DIM, CYAN, GREEN, YELLOW, RED, configure_utf8_stdio
 except ImportError:
     def use_color(): return False
     def c(code, text): return text
+    def configure_utf8_stdio(): pass
     BOLD = DIM = CYAN = GREEN = YELLOW = RED = ""
 
 # ── Config ────────────────────────────────────────────────────────────────────
@@ -335,6 +336,7 @@ def print_results(results, details, output_file=None):
 # ── Entry point ───────────────────────────────────────────────────────────────
 
 def main():
+    configure_utf8_stdio()
     args = parse_args()
     cfg  = load_config(args.config)
 
@@ -369,12 +371,12 @@ def main():
         sys.exit(1)
     if not os.path.isdir(assets_dir):
         print(f"ERROR: Assets folder not found: {assets_dir}")
-        print("       Run Step 2 (build_assets.py) first.")
+        print("       Run Step 3 (build_assets.py) first.")
         sys.exit(1)
     asset_jsons = glob.glob(os.path.join(assets_dir, "*.json"))
     if not asset_jsons:
         print(f"ERROR: No account JSONs found in: {assets_dir}")
-        print("       Run Step 2 (build_assets.py) first.")
+        print("       Run Step 3 (build_assets.py) first.")
         sys.exit(1)
 
     print(f"Loading distributions from: {dist_dir}")

@@ -35,9 +35,10 @@ from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
 
 try:
-    from t3_colors import c, BOLD, DIM, CYAN, GREEN, YELLOW, RED
+    from t3_colors import c, BOLD, DIM, CYAN, GREEN, YELLOW, RED, configure_utf8_stdio
 except ImportError:
     def c(code, text): return text
+    def configure_utf8_stdio(): pass
     BOLD = DIM = CYAN = GREEN = YELLOW = RED = ""
 
 # ── Formatting constants (must match acb_worksheet_template) ─────────────────
@@ -377,6 +378,7 @@ def insert_roc_rows(ws, roc_rows, existing_roc, year, dry_run, fund):
 # ── Main ──────────────────────────────────────────────────────────────────────
 
 def main():
+    configure_utf8_stdio()
     parser = argparse.ArgumentParser(
         description="Step 2 — Insert ROC rows from T3 pipeline into ACB spreadsheet.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -429,7 +431,7 @@ Examples:
         confirm = input(f"  Proceed? [Y/N]: ").strip().upper()
         if confirm != "Y":
             print(c(YELLOW, "Aborted."))
-            sys.exit(0)
+            sys.exit(1)
         print()
 
     # ── Backup ────────────────────────────────────────────────────────────────
@@ -514,7 +516,26 @@ Examples:
         sys.exit(1)
 
     if not args.dry_run and total_inserted > 0:
-        wb.save(acb_path)
+        base, ext = os.path.splitext(acb_path)
+        tmp_path = f"{base}.tmp{ext}"
+        try:
+            wb.save(tmp_path)
+            os.replace(tmp_path, acb_path)
+        except Exception as ex:
+            print(c(RED, f"\n  ERROR: Failed to save {os.path.basename(acb_path)}: {ex}"))
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+            if backup_path and os.path.exists(backup_path):
+                try:
+                    shutil.copy2(backup_path, acb_path)
+                    print(c(YELLOW, f"  Restored spreadsheet from backup: {os.path.basename(backup_path)}"))
+                except Exception as restore_ex:
+                    print(c(RED, f"  ERROR: Could not restore backup: {restore_ex}"))
+                    print(c(YELLOW, f"  Backup file is intact at: {backup_path}"))
+            sys.exit(1)
         print(c(GREEN, f"  Saved: {os.path.basename(acb_path)}"))
 
     # ── Summary ───────────────────────────────────────────────────────────────

@@ -1296,7 +1296,10 @@ class T3App(tk.Tk):
                 for sn in (1, 2, 3, 4):
                     step_name = _run_t3.STEPS[sn]["name"]
                     self.after(0, lambda s=sn, n=step_name: self._set_running(True, f"Step {s}: {n}", step_num=s))
-                    _run_t3.run_step(sn, self._args)
+                    rc = _run_t3.run_step(sn, self._args)
+                    if rc != 0:
+                        print(f"\nStep {sn} ({step_name}) stopped with warnings — remaining steps were not run.")
+                        return rc
             self._run_worker(run_all)
 
         threading.Thread(target=worker, daemon=True).start()
@@ -1309,7 +1312,8 @@ class T3App(tk.Tk):
         Any input() call in the pipeline (e.g. the prior-year confirmation in
         update_acb.py) would crash in the GUI because sys.stdin is unavailable.
         We patch it to always return 'Y' and echo the prompt + answer to the log
-        so the user can see what was auto-confirmed.
+        so the user can see what was auto-confirmed. T3_NON_INTERACTIVE=1 is
+        set so steps such as build_assets fail cleanly instead of prompting.
         """
         import builtins
 
@@ -1320,9 +1324,11 @@ class T3App(tk.Tk):
 
         old_stdout, old_stderr = sys.stdout, sys.stderr
         old_input = builtins.input
+        old_non_interactive = os.environ.get("T3_NON_INTERACTIVE")
         writer = _QueueWriter(self._log_q)
         sys.stdout = sys.stderr = writer
         builtins.input = _auto_input
+        os.environ["T3_NON_INTERACTIVE"] = "1"
         result = "ok"
         try:
             rc = fn()
@@ -1340,6 +1346,10 @@ class T3App(tk.Tk):
         finally:
             sys.stdout, sys.stderr = old_stdout, old_stderr
             builtins.input = old_input
+            if old_non_interactive is None:
+                os.environ.pop("T3_NON_INTERACTIVE", None)
+            else:
+                os.environ["T3_NON_INTERACTIVE"] = old_non_interactive
         self._log_q.put(("done", result))
 
     def _on_step_done(self, result):

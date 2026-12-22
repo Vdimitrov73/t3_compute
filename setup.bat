@@ -34,12 +34,12 @@ echo   Installing required packages...
 echo   (This only needs to be done once)
 echo.
 
-pip install pdfplumber openpyxl xlrd
+pip install -r requirements.txt
 if errorlevel 1 (
     echo.
     echo   ERROR: pip install failed.
     echo   Try running this script as Administrator, or install manually:
-    echo     pip install pdfplumber openpyxl xlrd
+    echo     pip install -r requirements.txt
     echo.
     pause
     exit /b 1

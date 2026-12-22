@@ -91,11 +91,14 @@ You can verify this by inspecting the source code on GitLab before building.
 
 ## Notes for the CI/CD release build (maintainer only)
 
-The pre-built `.exe` in GitLab Releases is produced by the GitLab CI
-workflow `.gitlab-ci.yml` on a clean Windows runner. Two binaries are built:
+The pre-built `.exe` in GitLab Releases and GitHub Releases is produced on a
+clean Windows runner by `.gitlab-ci.yml` (GitLab) and
+`.github/workflows/build_exe.yml` (GitHub) on version tags. Both pipelines
+run the test suite first, then build a single `--windowed` binary:
 
-- `t3_compute.exe` — `--console` build, attached to the ZIP bundle release
-- `t3_compute_gui.exe` — `--windowed` build, packaged into the MSIX for the Store
+- `dist\t3_compute.exe` — `--onefile --windowed` build, packaged into the
+  release ZIP bundle together with `README.FIRST.txt`,
+  `acb_worksheet_template.xlsx`, and `version.txt`
 
 To trigger a new build, create and push a version tag:
 
