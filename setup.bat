@@ -13,7 +13,7 @@ python --version >nul 2>&1
 if errorlevel 1 (
     echo   ERROR: Python not found.
     echo.
-    echo   Please install Python 3.9 or later from:
+    echo   Please install Python 3.10 or later from:
     echo   https://www.python.org/downloads/
     echo.
     echo   IMPORTANT: On the installer's first screen, check the box
@@ -28,6 +28,18 @@ if errorlevel 1 (
 for /f "tokens=*" %%v in ('python --version 2^>^&1') do set PYVER=%%v
 echo   Found: %PYVER%
 echo.
+
+REM ── Check Python version is 3.10+ ─────────────────────────────────────────
+python -c "import sys; sys.exit(1 if sys.version_info < (3, 10) else 0)" >nul 2>&1
+if errorlevel 1 (
+    echo   ERROR: Python 3.10 or later is required.
+    echo.
+    echo   Please install Python 3.10 or later from:
+    echo   https://www.python.org/downloads/
+    echo.
+    pause
+    exit /b 1
+)
 
 REM ── Install required packages ─────────────────────────────────────────────
 echo   Installing required packages...

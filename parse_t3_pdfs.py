@@ -173,8 +173,48 @@ def extract_distributions(pdf_path, fund_name, calc_method_override=None):
     distributions = []
     warnings = []
     dist_x = []   # column x-positions; reused on continuation pages with no header
+    records = []  # distributions accumulated raw across all pages
+    col_to_record = {}  # column index -> record from the most recent table layout
 
-    for rows, sorted_tops in pages_rows:
+    def _same_raw_value(a, b):
+        if a == b:
+            return True
+        if is_number(a) and is_number(b):
+            return float(a) == float(b)
+        return False
+
+    def _merge_page_fields(target, fields, cash, non_cash, page_no, col):
+        """Merge one page/column's raw fields into target record.
+
+        Conflicting values leave target unchanged and emit a warning so the
+        column is skipped safely rather than corrupting an existing record.
+        """
+        for field, value in fields.items():
+            if field in target["_fields"]:
+                existing = target["_fields"][field]
+                if not _same_raw_value(existing, value):
+                    msg = (f"page {page_no} column {col + 1}: conflicting {field} value "
+                           f"{value!r} (already have {existing!r}) — skipped")
+                    warnings.append(msg)
+                    print(c(RED, f"  WARNING [{fund_name}]: {msg}"))
+                    return False
+        for name, existing, value in (("cash", target["_cash"], cash),
+                                      ("non-cash", target["_non_cash"], non_cash)):
+            if value is not None and existing is not None and not _same_raw_value(existing, value):
+                msg = (f"page {page_no} column {col + 1}: conflicting {name} value "
+                       f"{value!r} (already have {existing!r}) — skipped")
+                warnings.append(msg)
+                print(c(RED, f"  WARNING [{fund_name}]: {msg}"))
+                return False
+        for field, value in fields.items():
+            target["_fields"].setdefault(field, value)
+        if cash is not None:
+            target["_cash"] = cash
+        if non_cash is not None:
+            target["_non_cash"] = non_cash
+        return True
+
+    for page_no, (rows, sorted_tops) in enumerate(pages_rows, start=1):
         # ── Find distribution column x-positions ─────────────────────────────
         page_dist_x = []
         for top in sorted_tops:
@@ -285,48 +325,118 @@ def extract_distributions(pdf_path, fund_name, calc_method_override=None):
                 if v:
                     raw["paymentDate"] = v
 
-        # ── Assemble one distribution dict per column ─────────────────────────
+        # ── Merge this page's columns into accumulated records ────────────────
+        prev_records = list(records)  # records from earlier pages only
+        matched_targets = set()
+        page_col_records = {}
+
         for col in range(len(dist_x)):
-            dist = {}
+            page_fields = {}
             for field, col_vals in raw.items():
                 if col in col_vals:
-                    v = col_vals[col]
-                    dist[field] = v if is_date(v) else float(v)
+                    page_fields[field] = col_vals[col]
+            page_cash = cash_vals.get(col)
+            page_non_cash = non_cash_vals.get(col)
 
-            if "recordDate" not in dist or "total" not in dist:
+            if not page_fields and page_cash is None and page_non_cash is None:
                 continue
 
-            # PERCENT mode: convert percentages -> dollar amounts
+            rec_date = page_fields.get("recordDate")
+            if rec_date:
+                # Repeated header: align with same column's record if dates match.
+                target = None
+                col_rec = col_to_record.get(col)
+                if (col_rec is not None
+                        and col_rec["_fields"].get("recordDate") == rec_date
+                        and id(col_rec) not in matched_targets):
+                    target = col_rec
+                if target is None:
+                    for rec in prev_records:
+                        if (id(rec) not in matched_targets
+                                and rec["_fields"].get("recordDate") == rec_date):
+                            target = rec
+                            break
+                if target is None:
+                    target = {"_fields": {}, "_cash": None, "_non_cash": None}
+                    records.append(target)
+            else:
+                # Continuation page: merge by column alignment into prior record.
+                target = col_to_record.get(col)
+                if target is None:
+                    msg = (f"page {page_no} column {col + 1}: data has no recordDate "
+                           f"and no matching prior distribution — skipped")
+                    warnings.append(msg)
+                    print(c(RED, f"  WARNING [{fund_name}]: {msg}"))
+                    continue
+                page_total = page_fields.get("total")
+                old_total = target["_fields"].get("total")
+                if (page_dist_x and page_total is not None and old_total is not None
+                        and not _same_raw_value(page_total, old_total)):
+                    msg = (f"page {page_no} column {col + 1}: new distribution has no "
+                           f"recordDate — skipped")
+                    warnings.append(msg)
+                    print(c(RED, f"  WARNING [{fund_name}]: {msg}"))
+                    continue
+
+            if not _merge_page_fields(target, page_fields, page_cash, page_non_cash,
+                                      page_no, col):
+                continue
+            matched_targets.add(id(target))
+            page_col_records[col] = target
+
+        if page_dist_x:
+            col_to_record = dict(page_col_records)
+        else:
+            col_to_record.update(page_col_records)
+
+    # ── Assemble one distribution dict per accumulated record ────────────
+    for rec in records:
+        fields = rec["_fields"]
+        missing = [f for f in ("recordDate", "total") if f not in fields]
+        if missing:
+            rec_date = fields.get("recordDate", "unknown date")
+            msg = f"distribution {rec_date} missing {'/'.join(missing)} — skipped"
+            warnings.append(msg)
+            print(c(RED, f"  WARNING [{fund_name}]: {msg}"))
+            continue
+
+        dist = {}
+        for field, v in fields.items():
+            dist[field] = v if is_date(v) else float(v)
+
+        # PERCENT mode: convert percentages -> dollar amounts
+        if calc_method == "PERCENT":
+            total = dist["total"]
+            for field in list(dist.keys()):
+                if field not in ("recordDate", "paymentDate", "total"):
+                    dist[field] = dist[field] / 100.0 * total
+
+        # Drop zero fields
+        if dist.get("capitalGains", 0) == 0:
+            dist.pop("capitalGains", None)
+        if dist.get("actualAmountOfNonEligibleDividends", 0) == 0:
+            dist.pop("actualAmountOfNonEligibleDividends", None)
+
+        # capitalGainsDistributedAsCash flag
+        cash_total = rec["_cash"] if rec["_cash"] is not None else 0.0
+        if calc_method == "PERCENT":
+            cash_total = cash_total / 100.0 * dist["total"]
+        if dist.get("capitalGains") and cash_total and abs(cash_total - dist["total"]) < 1e-9:
+            dist["capitalGainsDistributedAsCash"] = True
+
+        # Phantom (non-cash) distribution detection
+        non_cash = rec["_non_cash"] if rec["_non_cash"] is not None else 0.0
+        if non_cash > 0:
+            total_val = dist["total"]
+            cash = rec["_cash"] if rec["_cash"] is not None else 0.0
             if calc_method == "PERCENT":
-                total = dist["total"]
-                for field in list(dist.keys()):
-                    if field not in ("recordDate", "paymentDate", "total"):
-                        dist[field] = dist[field] / 100.0 * total
+                non_cash = non_cash / 100.0 * total_val
+                cash     = cash     / 100.0 * total_val
+            dist["_cashAmount"]    = cash
+            dist["_nonCashAmount"] = non_cash
 
-            # Drop zero fields
-            if dist.get("capitalGains", 0) == 0:
-                dist.pop("capitalGains", None)
-            if dist.get("actualAmountOfNonEligibleDividends", 0) == 0:
-                dist.pop("actualAmountOfNonEligibleDividends", None)
-
-            # capitalGainsDistributedAsCash flag
-            cash_total = cash_vals.get(col, 0.0)
-            if dist.get("capitalGains") and cash_total and abs(cash_total - dist["total"]) < 1e-9:
-                dist["capitalGainsDistributedAsCash"] = True
-
-            # Phantom (non-cash) distribution detection
-            non_cash = non_cash_vals.get(col, 0.0)
-            if non_cash > 0:
-                total_val = dist["total"]
-                cash = cash_vals.get(col, 0.0)
-                if calc_method == "PERCENT":
-                    non_cash = non_cash / 100.0 * total_val
-                    cash     = cash     / 100.0 * total_val
-                dist["_cashAmount"]    = cash
-                dist["_nonCashAmount"] = non_cash
-
-            _warn_if_components_mismatch(dist, fund_name, warnings)
-            distributions.append(dist)
+        _warn_if_components_mismatch(dist, fund_name, warnings)
+        distributions.append(dist)
 
     result = {"name": fund_name, "distributions": distributions}
     if warnings:
@@ -607,6 +717,9 @@ def extract_distributions_from_xls(xls_path, fund_name, calc_method_override=Non
 
         non_cash = cell_float(ROW_NONCASH, col0) or 0.0
         cash_val = cell_float(ROW_CASH,    col0)
+        if method == "PERCENT":
+            non_cash = total * non_cash / 100.0
+            cash_val = None if cash_val is None else total * cash_val / 100.0
         cash     = cash_val if cash_val is not None else total
 
         dist = {
@@ -780,8 +893,9 @@ def main():
         print(c(YELLOW, f"\n  WARNING: {len(skipped)} fund(s) skipped: {', '.join(skipped)}"))
         print(c(YELLOW,  f"  Re-run Step 1 after downloading or fixing the missing files."))
     if warned_funds:
-        print(c(YELLOW, f"\n  WARNING: {len(warned_funds)} fund(s) had parsed components inconsistent with the stated total: {', '.join(warned_funds)}"))
-        print(c(YELLOW,  "  Verify calc_method_override (RATE/PERCENT) in funds.json and re-run Step 1."))
+        print(c(YELLOW, f"\n  WARNING: {len(warned_funds)} fund(s) had parser warnings: {', '.join(warned_funds)}"))
+        print(c(YELLOW,  "  Review the warnings above and re-run Step 1. If components don't match the total,"))
+        print(c(YELLOW,  "  verify calc_method_override (RATE/PERCENT) in funds.json."))
     if skipped or warned_funds:
         sys.exit(2)   # non-zero so run_t3.py can detect warnings
 

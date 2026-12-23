@@ -33,7 +33,7 @@ warning, no Python required, and updates automatically.
 
 ## Option C — Python + setup.bat
 
-1. Install **Python 3.9 or later** from [python.org/downloads](https://www.python.org/downloads/)
+1. Install **Python 3.10 or later** from [python.org/downloads](https://www.python.org/downloads/)
    - Check **"Add Python to PATH"** on the first screen before clicking Install
 2. Download and extract the **[source ZIP](https://gitlab.com/vdimitrov_73/t3_compute/-/archive/main/t3_compute-main.zip)**
 3. Double-click **`setup.bat`** — it installs all required packages automatically

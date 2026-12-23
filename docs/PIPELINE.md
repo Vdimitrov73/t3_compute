@@ -79,6 +79,14 @@ do not need to open the spreadsheet in Excel between Step 2 and Step 3. If
 the computed balance disagrees with the cached value in Col G, a warning will
 be shown — this usually means a transaction is missing or entered incorrectly.
 
+> ⚠️ **Enter Buy/Sell transactions using settlement dates, not trade dates.**
+> Step 3 attributes shares to each distribution record date using the
+> transaction date in your ACB spreadsheet (`date <= record_date`). Enter the
+> **settlement date** from your brokerage confirmation (trade date plus T+1 or
+> T+2 depending on the security) so transactions settling on or before a record
+> date are included and those settling after it are excluded from that
+> distribution.
+
 ---
 
 ## Step 4 — Compute T3

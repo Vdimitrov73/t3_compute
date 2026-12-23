@@ -367,6 +367,77 @@ class TestAcbInsertions(unittest.TestCase):
         roc_rows = self.ua.build_roc_rows(dists, "2025")
         self.assertEqual(roc_rows, [])   # no ROC rows at all
 
+    def test_build_roc_rows_sums_same_date_same_sign(self):
+        """Multiple ROC rows with the same (date, sign) must be summed into one row."""
+        dists = dist_json("VBAL", [
+            dist_entry("2025-04-01", 0.30, returnOfCapital=0.10, capitalGains=0.20),
+            dist_entry("2025-04-01", 0.50, returnOfCapital=0.20, capitalGains=0.30),
+        ])
+        roc_rows = self.ua.build_roc_rows(dists, "2025")
+        self.assertEqual(roc_rows, [
+            (date(2025, 4, 1), 0.3),
+            (date(2025, 4, 1), -0.5),
+        ])
+
+    def test_find_manual_overrides_detects_edited_cell_without_overwriting(self):
+        """Standard template formulas pass; an edited I3 is caught, warned, and untouched."""
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        from openpyxl import load_workbook
+
+        template = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "acb_worksheet_template.xlsx")
+        xls_path = os.path.join(self.tmpdir, "acb.xlsx")
+        shutil.copy2(template, xls_path)
+
+        wb = load_workbook(xls_path)
+        ws = wb["VBAL"]
+        last = self.ua.find_last_data_row(ws)
+        self.assertEqual(self.ua.find_manual_overrides(ws, last), [])
+
+        ws.cell(3, 9).value = 9999   # manual override of I3
+        overrides = self.ua.find_manual_overrides(ws, last)
+        self.assertIn("I3", overrides)
+        wb.save(xls_path)
+
+        dist_dir = os.path.join(self.tmpdir, "distributions")
+        os.makedirs(dist_dir, exist_ok=True)
+        with open(os.path.join(dist_dir, "VBAL.json"), "w") as f:
+            json.dump(dist_json("VBAL", [
+                dist_entry("2025-05-01", 0.18885, returnOfCapital=0.00036)
+            ]), f)
+
+        config = {
+            "tax_year":        "2025",
+            "year":            "2025",
+            "base_dir":        self.tmpdir,
+            "acb_spreadsheet": xls_path,
+            "funds":           ["VBAL"],
+            "dist_dir":        dist_dir,
+            "col_indices":     {"date": 0, "share_balance": 6},
+        }
+
+        buf = io.StringIO()
+        exit_code = 0
+        with redirect_stdout(buf):
+            with patch("update_acb.load_config", return_value=config):
+                with patch("sys.argv", ["update_acb.py"]):
+                    try:
+                        self.ua.main()
+                    except SystemExit as e:
+                        exit_code = e.code or 0
+
+        output = buf.getvalue()
+        self.assertEqual(exit_code, 2)
+        self.assertIn("WARNING", output)
+        self.assertIn("I3", output)
+        wb2 = load_workbook(xls_path)
+        ws2 = wb2["VBAL"]
+        self.assertEqual(ws2.cell(3, 9).value, 9999)
+        dates = [ws2.cell(r, 1).value for r in range(2, ws2.max_row + 1)]
+        self.assertNotIn("2025-May-01", dates)
+
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # 3. T3 box calculations (compute_t3)
@@ -603,7 +674,7 @@ class TestExitCodes(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmpdir)
 
-    def _run_build_assets_main(self, xls_path, dist_dir, assets_dir, funds):
+    def _run_build_assets_main(self, xls_path, dist_dir, assets_dir, funds, periods=None):
         """Run build_assets.main() with a fake config and return (stdout, exit_code)."""
         import build_assets
         import io
@@ -619,7 +690,8 @@ class TestExitCodes(unittest.TestCase):
             "assets_dir":     assets_dir,
             "col_indices":    {"date": 0, "share_balance": 6},
         }
-        periods = {"2025": {f: [{"start": "2025-01-01", "account": "Test"}] for f in funds}}
+        if periods is None:
+            periods = {"2025": {f: [{"start": "2025-01-01", "account": "Test"}] for f in funds}}
 
         buf = io.StringIO()
         exit_code = 0
@@ -687,6 +759,9 @@ class TestExitCodes(unittest.TestCase):
             ("2025-Jan-01", "Buy", 30.0, 100),
             ("2025-Apr-01", "ROC", 0.00099, None),  # existing ROC
         ])
+        ws = wb["VBAL"]
+        for r in range(2, ws.max_row + 1):
+            update_acb.write_formulas(ws, r, None)
         tmpdir = self.tmpdir
         xls_path = os.path.join(tmpdir, "acb.xlsx")
         wb.save(xls_path)
@@ -1037,6 +1112,338 @@ class TestExitCodes(unittest.TestCase):
         self.assertNotIn("2025-May-01", dates)
         bak_files = [f for f in os.listdir(self.tmpdir) if f.endswith(".bak.xlsx")]
         self.assertTrue(bak_files)
+
+    def test_parse_t3_percent_cash_capital_gains_flag(self):
+        """PERCENT mode: 100% cash distribution (in percent) must set capitalGainsDistributedAsCash."""
+        import parse_t3_pdfs
+        import io
+        from contextlib import redirect_stdout
+
+        class _FakePage:
+            def __init__(self, words):
+                self._words = words
+            def extract_words(self):
+                return self._words
+
+        class _FakePdf:
+            def __init__(self, pages):
+                self.pages = pages
+            def __enter__(self):
+                return self
+            def __exit__(self, *exc):
+                return False
+
+        def w(text, x0, top):
+            return {"text": text, "x0": x0, "top": top}
+
+        words = [
+            w("Distribution", 200, 100), w("1", 230, 100),
+            w("Total Income ($) per unit being", 10, 140), w("1.0", 200, 140),
+            w("R e c o r d", 10, 160), w("2025-04-01", 200, 160),
+            w("P a y m e n t", 10, 180), w("2025-04-15", 200, 180),
+            w("Total Cash Distribution", 10, 200), w("100", 200, 200),
+            w("21", 10, 240), w("20", 200, 240),
+            w("42", 10, 260), w("80", 200, 260),
+        ]
+        fake_pdf = _FakePdf([_FakePage(words)])
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            with patch("parse_t3_pdfs.pdfplumber.open", return_value=fake_pdf):
+                result = parse_t3_pdfs.extract_distributions(
+                    "fake.pdf", "TEST", calc_method_override="PERCENT")
+
+        dists = result["distributions"]
+        self.assertEqual(len(dists), 1)
+        d = dists[0]
+        self.assertAlmostEqual(d["capitalGains"], 0.2)
+        self.assertAlmostEqual(d["returnOfCapital"], 0.8)
+        self.assertTrue(d.get("capitalGainsDistributedAsCash"))
+        self.assertFalse(result.get("component_warnings"))
+
+    def test_parse_t3_xls_percent_cash_non_cash_conversion(self):
+        """XLS PERCENT mode must convert cash and non-cash rows from percent to dollars."""
+        import parse_t3_pdfs
+        import types
+
+        fake_xlrd = types.ModuleType("xlrd")
+        fake_xlrd.XL_CELL_EMPTY = 0
+        fake_xlrd.XL_CELL_TEXT  = 1
+        fake_xlrd.XL_CELL_BLANK = 6
+
+        class _FakeCell:
+            def __init__(self, value=None):
+                if value is None:
+                    self.ctype = 0
+                    self.value = ""
+                elif isinstance(value, str):
+                    self.ctype = 1
+                    self.value = value
+                else:
+                    self.ctype = 2
+                    self.value = float(value)
+
+        cells = {}
+        def put(row0, col0, value):
+            cells[(row0, col0)] = _FakeCell(value)
+
+        # Row 15 col G (0-based row 14, col 6): 1 = PERCENT
+        put(14, 6, 1.0)
+
+        # Column D (col0=3): normal partial phantom
+        put(18, 3, 2.0)             # total
+        put(19, 3, "2024-04-01")    # record date
+        put(20, 3, "2024-04-15")    # payment date
+        put(21, 3, 75.0)            # cash 75% -> $1.50
+        put(22, 3, 25.0)            # non-cash 25% -> $0.50
+        put(24, 3, 20.0)            # capitalGains 20% -> $0.40
+        put(31, 3, 80.0)            # ROC 80% -> $1.60
+
+        # Column E (col0=4): tiny cash percent exercises the fully-phantom branch
+        put(18, 4, 1.0)
+        put(19, 4, "2024-07-02")
+        put(20, 4, "2024-07-15")
+        put(21, 4, 0.001)           # cash 0.001% -> $0.00001
+        put(22, 4, 50.0)            # non-cash 50% -> $0.50
+        put(24, 4, 20.0)            # capitalGains 20% -> $0.20
+        put(31, 4, 80.0)            # ROC 80% -> $0.80
+
+        class _FakeSheet:
+            def cell(self, row0, col0):
+                return cells.get((row0, col0), _FakeCell(None))
+
+        class _FakeWorkbook:
+            datemode = 0
+            def sheet_names(self):
+                return ["T3, R16"]
+            def sheet_by_name(self, name):
+                return _FakeSheet()
+
+        fake_xlrd.open_workbook = lambda path: _FakeWorkbook()
+
+        with patch.dict(sys.modules, {"xlrd": fake_xlrd}):
+            result = parse_t3_pdfs.extract_distributions_from_xls(
+                "fake.xls", "TEST", calc_method_override=None)
+
+        dists = result["distributions"]
+        self.assertEqual(len(dists), 2)
+        d0, d1 = dists
+        self.assertEqual(d0["recordDate"], "2024-04-01")
+        self.assertAlmostEqual(d0["total"], 2.0)
+        self.assertAlmostEqual(d0["capitalGains"], 0.4)
+        self.assertAlmostEqual(d0["returnOfCapital"], 1.6)
+        self.assertAlmostEqual(d0["nonCashCapitalGains"], 0.5)
+
+        self.assertEqual(d1["recordDate"], "2024-07-02")
+        self.assertAlmostEqual(d1["capitalGains"], 0.2)
+        # Converted cash 0.00001 < 0.0001 → fully phantom: use full capitalGains
+        self.assertAlmostEqual(d1["nonCashCapitalGains"], 0.2)
+        self.assertFalse(result.get("component_warnings"))
+
+    def test_build_assets_removes_stale_asset_json(self):
+        """Regenerating assets must remove stale *_<year>.json files not produced this run."""
+        wb = make_acb_workbook("VBAL", [("2025-Jan-01", "Buy", 30.0, 100)])
+        xls_path = os.path.join(self.tmpdir, "acb.xlsx")
+        wb.save(xls_path)
+
+        dist_dir   = os.path.join(self.tmpdir, "distributions")
+        assets_dir = os.path.join(self.tmpdir, "assets")
+        os.makedirs(dist_dir)
+        os.makedirs(assets_dir)
+
+        with open(os.path.join(dist_dir, "VBAL.json"), "w") as f:
+            json.dump(dist_json("VBAL", [
+                dist_entry("2025-04-01", 0.18885, returnOfCapital=0.00036)
+            ]), f)
+
+        stale_path = os.path.join(assets_dir, "ClosedAccount_2025.json")
+        with open(stale_path, "w") as f:
+            json.dump({"account": "ClosedAccount"}, f)
+        other_year_path = os.path.join(assets_dir, "ClosedAccount_2024.json")
+        with open(other_year_path, "w") as f:
+            json.dump({"account": "ClosedAccount"}, f)
+
+        output, code = self._run_build_assets_main(
+            xls_path, dist_dir, assets_dir, ["VBAL"])
+
+        self.assertEqual(code, 0)
+        self.assertFalse(os.path.exists(stale_path))
+        self.assertIn("Removed stale asset JSON", output)
+        self.assertIn("ClosedAccount_2025.json", output)
+        self.assertTrue(os.path.exists(other_year_path))
+        self.assertTrue(os.path.exists(os.path.join(assets_dir, "Test_2025.json")))
+
+    def test_build_assets_sanitized_account_name_collision_exits_1(self):
+        """Two distinct accounts mapping to the same sanitized filename must fail."""
+        wb = make_acb_workbook("VBAL", [("2025-Jan-01", "Buy", 30.0, 100)])
+        ws2 = wb.create_sheet("ZCN")
+        for row in wb["VBAL"].iter_rows(values_only=True):
+            ws2.append(list(row))
+        xls_path = os.path.join(self.tmpdir, "acb.xlsx")
+        wb.save(xls_path)
+
+        dist_dir   = os.path.join(self.tmpdir, "distributions")
+        assets_dir = os.path.join(self.tmpdir, "assets")
+        os.makedirs(dist_dir)
+        os.makedirs(assets_dir)
+
+        for fund in ("VBAL", "ZCN"):
+            with open(os.path.join(dist_dir, f"{fund}.json"), "w") as f:
+                json.dump(dist_json(fund, [
+                    dist_entry("2025-04-01", 0.18885, returnOfCapital=0.00036)
+                ]), f)
+
+        periods = {"2025": {
+            "VBAL": [{"start": "2025-01-01", "account": "Joint/A"}],
+            "ZCN":  [{"start": "2025-01-01", "account": "Joint_A"}],
+        }}
+        output, code = self._run_build_assets_main(
+            xls_path, dist_dir, assets_dir, ["VBAL", "ZCN"], periods=periods)
+
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR", output)
+        self.assertIn("Joint/A", output)
+        self.assertIn("Joint_A", output)
+        self.assertEqual(os.listdir(assets_dir), [])
+
+    def test_compute_t3_filters_to_config_funds(self):
+        """Without --funds, compute_t3 must ignore distribution JSONs for removed funds."""
+        import compute_t3
+        import io
+        from contextlib import redirect_stdout
+
+        dist_dir   = os.path.join(self.tmpdir, "2025", "distributions")
+        assets_dir = os.path.join(self.tmpdir, "2025", "assets")
+        os.makedirs(dist_dir)
+        os.makedirs(assets_dir)
+
+        with open(os.path.join(dist_dir, "VBAL.json"), "w") as f:
+            json.dump(dist_json("VBAL", [
+                dist_entry("2025-04-01", 0.10, returnOfCapital=0.10)
+            ]), f)
+        with open(os.path.join(dist_dir, "OLD.json"), "w") as f:
+            json.dump(dist_json("OLD", [
+                dist_entry("2025-04-01", 0.50, returnOfCapital=0.50)
+            ]), f)
+
+        asset_data = {
+            "account": "Test",
+            "VBAL": [{"date": "2025-04-01", "ownedShares": 100.0}],
+            "OLD":  [{"date": "2025-04-01", "ownedShares": 100.0}],
+        }
+        with open(os.path.join(assets_dir, "Test_2025.json"), "w") as f:
+            json.dump(asset_data, f)
+
+        config = {
+            "tax_year":   "2025",
+            "base_dir":   self.tmpdir,
+            "dist_dir":   dist_dir,
+            "assets_dir": assets_dir,
+            "output_txt": os.path.join(self.tmpdir, "T3_results_2025.txt"),
+            "funds":      ["VBAL"],
+            "tax_rates": {
+                "eligible_div_grossup":        1.38,
+                "eligible_div_tax_credit":     0.150198,
+                "non_eligible_div_grossup":    1.15,
+                "non_eligible_div_tax_credit": 0.090301,
+            },
+        }
+        captured = {}
+        def fake_print_results(results, details, output_file=None):
+            captured["results"] = results
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            with patch("compute_t3.load_config", return_value=config):
+                with patch("compute_t3.print_results", side_effect=fake_print_results):
+                    with patch("sys.argv", ["compute_t3.py"]):
+                        compute_t3.main()
+
+        output = buf.getvalue()
+        self.assertIn("Loaded 1 fund(s): VBAL", output)
+        self.assertAlmostEqual(captured["results"]["Test"]["returnOfCapital"], 10.0, places=2)
+
+    def test_update_acb_missing_dist_json_exits_2(self):
+        """Missing distribution JSON must warn and exit 2, not 'Nothing to do' exit 0."""
+        import update_acb
+        import io
+        from contextlib import redirect_stdout
+
+        wb = make_acb_workbook("VBAL", [("2025-Jan-01", "Buy", 30.0, 100)])
+        xls_path = os.path.join(self.tmpdir, "acb.xlsx")
+        wb.save(xls_path)
+
+        dist_dir = os.path.join(self.tmpdir, "distributions")
+        os.makedirs(dist_dir)
+
+        config = {
+            "tax_year":        "2025",
+            "year":            "2025",
+            "base_dir":        self.tmpdir,
+            "acb_spreadsheet": xls_path,
+            "funds":           ["VBAL"],
+            "dist_dir":        dist_dir,
+            "col_indices":     {"date": 0, "share_balance": 6},
+        }
+
+        buf = io.StringIO()
+        exit_code = 0
+        with redirect_stdout(buf):
+            with patch("update_acb.load_config", return_value=config):
+                with patch("sys.argv", ["update_acb.py"]):
+                    try:
+                        update_acb.main()
+                    except SystemExit as e:
+                        exit_code = e.code or 0
+
+        output = buf.getvalue()
+        self.assertEqual(exit_code, 2)
+        self.assertIn("WARNING", output)
+        self.assertIn("VBAL.json not found", output)
+        self.assertNotIn("Nothing to do", output)
+
+    def test_update_acb_missing_sheet_exits_2(self):
+        """Missing ACB sheet must warn and exit 2, not 'Nothing to do' exit 0."""
+        import update_acb
+        import io
+        from contextlib import redirect_stdout
+
+        wb = make_acb_workbook("OTHER", [("2025-Jan-01", "Buy", 30.0, 100)])
+        xls_path = os.path.join(self.tmpdir, "acb.xlsx")
+        wb.save(xls_path)
+
+        dist_dir = os.path.join(self.tmpdir, "distributions")
+        os.makedirs(dist_dir)
+        with open(os.path.join(dist_dir, "VBAL.json"), "w") as f:
+            json.dump(dist_json("VBAL", [
+                dist_entry("2025-04-01", 0.18885, returnOfCapital=0.00036)
+            ]), f)
+
+        config = {
+            "tax_year":        "2025",
+            "year":            "2025",
+            "base_dir":        self.tmpdir,
+            "acb_spreadsheet": xls_path,
+            "funds":           ["VBAL"],
+            "dist_dir":        dist_dir,
+            "col_indices":     {"date": 0, "share_balance": 6},
+        }
+
+        buf = io.StringIO()
+        exit_code = 0
+        with redirect_stdout(buf):
+            with patch("update_acb.load_config", return_value=config):
+                with patch("sys.argv", ["update_acb.py"]):
+                    try:
+                        update_acb.main()
+                    except SystemExit as e:
+                        exit_code = e.code or 0
+
+        output = buf.getvalue()
+        self.assertEqual(exit_code, 2)
+        self.assertIn("WARNING", output)
+        self.assertIn("Sheet 'VBAL' not found", output)
+        self.assertNotIn("Nothing to do", output)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

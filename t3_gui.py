@@ -1242,7 +1242,7 @@ class T3App(tk.Tk):
         self._args.config  = self._config_path
 
         fd = self._funds_var.get().strip()
-        self._args.funds   = fd.split() if fd else None
+        self._args.funds   = [f.upper() for f in fd.split()] if fd else None
         self._args.dry_run = self._dry_run_var.get()
 
     def _set_running(self, running, step_label="", step_num=None):
