@@ -23,6 +23,7 @@ Coverage:
 import sys
 import os
 import json
+import re
 import unittest
 import tempfile
 import shutil
@@ -1865,6 +1866,112 @@ class TestT3HtmlExport(unittest.TestCase):
         with open(out_path, encoding="utf-8") as f:
             content = f.read()
         self.assertEqual(html, content)
+
+    # ── Fund-selection parity between Step 4 text and HTML export ─────────────
+
+    _MISSING = object()
+
+    def _make_export_fixture(self, config_funds=_MISSING):
+        """Create VBAL + OLD distributions, one asset snapshot, and a config."""
+        base = os.path.join(self.tmpdir, "data")
+        root = os.path.join(base, "2025")
+        dist_dir = os.path.join(root, "distributions")
+        assets_dir = os.path.join(root, "assets")
+        os.makedirs(dist_dir, exist_ok=True)
+        os.makedirs(assets_dir, exist_ok=True)
+
+        for fund, roc in (("VBAL", 0.10), ("OLD", 0.50)):
+            with open(os.path.join(dist_dir, f"{fund}.json"), "w", encoding="utf-8") as f:
+                json.dump(dist_json(fund, [
+                    dist_entry("2025-04-01", roc, returnOfCapital=roc)
+                ]), f)
+        with open(os.path.join(assets_dir, "Test_2025.json"), "w", encoding="utf-8") as f:
+            json.dump({
+                "account": "Test",
+                "VBAL": [{"date": "2025-04-01", "ownedShares": 100.0}],
+                "OLD":  [{"date": "2025-04-01", "ownedShares": 100.0}],
+            }, f)
+
+        cfg = {
+            "tax_year": "2025",
+            "base_dir": base,
+            "tax_rates": {
+                "eligible_div_grossup":        1.38,
+                "eligible_div_tax_credit":     0.150198,
+                "non_eligible_div_grossup":    1.15,
+                "non_eligible_div_tax_credit": 0.090301,
+            },
+        }
+        if config_funds is not self._MISSING:
+            cfg["funds"] = config_funds
+        config_path = os.path.join(self.tmpdir, "config.json")
+        with open(config_path, "w", encoding="utf-8") as f:
+            json.dump(cfg, f)
+        return config_path, root
+
+    def _run_compute_text(self, config_path, funds_override=None):
+        """Run compute_t3.main() and return the Box 42 amount from its text file."""
+        import compute_t3
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+
+        argv = ["compute_t3.py", "--config", config_path]
+        if funds_override:
+            argv += ["--funds"] + list(funds_override)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            with patch("sys.argv", argv):
+                compute_t3.main()
+        txt_path = os.path.join(self.tmpdir, "data", "2025", "T3_results_2025.txt")
+        with open(txt_path, encoding="utf-8") as f:
+            summary = f.read().split("RESULTS SUMMARY")[-1]
+        m = re.search(r"Box\s+42\s+Return of Capital.*?\$\s?([\d,]+\.\d{2})", summary)
+        self.assertIsNotNone(m, f"Box 42 not found in text results:\n{summary}")
+        return m.group(1).replace(",", "")
+
+    def _box42_from_html(self, html_path):
+        """Return the Box 42 amount from the exported HTML slip."""
+        with open(html_path, encoding="utf-8") as f:
+            html = f.read()
+        m = re.search(r"<td>42</td><td>\$?([\d,]+\.\d{2})</td>", html)
+        self.assertIsNotNone(m, f"Box 42 not found in HTML:\n{html}")
+        return m.group(1).replace(",", "")
+
+    def test_generate_t3_html_respects_config_funds(self):
+        """OLD.json extra file must be excluded from both text and HTML when config funds set."""
+        config_path, root = self._make_export_fixture(config_funds=["VBAL"])
+        text_box42 = self._run_compute_text(config_path)
+        html_path = self.run_t3.generate_t3_html(config_path)
+        html_box42 = self._box42_from_html(html_path)
+        self.assertEqual(text_box42, "10.00")
+        self.assertEqual(html_box42, text_box42)
+
+    def test_generate_t3_html_respects_funds_override(self):
+        """Explicit --funds override must win over config funds for both text and HTML."""
+        config_path, root = self._make_export_fixture(config_funds=["VBAL"])
+        text_box42 = self._run_compute_text(config_path, funds_override=["OLD"])
+        html_path = self.run_t3.generate_t3_html(config_path, funds_override=["OLD"])
+        html_box42 = self._box42_from_html(html_path)
+        self.assertEqual(text_box42, "50.00")
+        self.assertEqual(html_box42, text_box42)
+
+    def test_generate_t3_html_config_funds_empty_or_missing(self):
+        """Empty or missing config funds include both VBAL and OLD in text and HTML."""
+        config_path, root = self._make_export_fixture(config_funds=[])
+        text_box42 = self._run_compute_text(config_path)
+        html_path = self.run_t3.generate_t3_html(config_path)
+        html_box42 = self._box42_from_html(html_path)
+        self.assertEqual(text_box42, "60.00")
+        self.assertEqual(html_box42, text_box42)
+
+        # Missing "funds" key: filter must not apply; HTML export overwrites same path
+        config_path, root = self._make_export_fixture()
+        text_box42 = self._run_compute_text(config_path)
+        html_path = self.run_t3.generate_t3_html(config_path)
+        html_box42 = self._box42_from_html(html_path)
+        self.assertEqual(text_box42, "60.00")
+        self.assertEqual(html_box42, text_box42)
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # Runner

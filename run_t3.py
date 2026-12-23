@@ -756,6 +756,8 @@ def generate_t3_html(config_path, year_override=None, funds_override=None):
         if unknown:
             raise ValueError(f"Fund(s) not found in distributions: {', '.join(unknown)}")
         funds = {k: v for k, v in funds.items() if k in funds_override}
+    elif cfg.get("funds"):
+        funds = {k: v for k, v in funds.items() if k in cfg["funds"]}
 
     accounts = ct3.load_assets(cfg["assets_dir"])
     results, _ = ct3.compute_t3(funds, accounts, cfg["tax_rates"])
