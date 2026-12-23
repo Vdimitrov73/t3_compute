@@ -577,8 +577,8 @@ def build_step_argv(args, step_num):
     argv += ["--config", args.config]
     if args.year:
         argv += ["--year", args.year]
-    # --funds is supported by all steps
-    if args.funds and step_num in (1, 2, 3, 4):
+    # --funds applies to Steps 1, 2 and 4; Step 3 must always run on the full fund set
+    if args.funds and step_num in (1, 2, 4):
         argv += ["--funds"] + args.funds
     # --dry-run is only for step 2
     if step_num == 2 and hasattr(args, "dry_run") and args.dry_run:

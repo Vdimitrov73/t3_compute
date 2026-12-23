@@ -674,11 +674,12 @@ class TestExitCodes(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmpdir)
 
-    def _run_build_assets_main(self, xls_path, dist_dir, assets_dir, funds, periods=None):
+    def _run_build_assets_main(self, xls_path, dist_dir, assets_dir, funds, periods=None,
+                               argv_extra=None, replace_side_effect=None):
         """Run build_assets.main() with a fake config and return (stdout, exit_code)."""
         import build_assets
         import io
-        from contextlib import redirect_stdout
+        from contextlib import redirect_stdout, nullcontext
         from unittest.mock import patch
 
         config = {
@@ -692,21 +693,52 @@ class TestExitCodes(unittest.TestCase):
         }
         if periods is None:
             periods = {"2025": {f: [{"start": "2025-01-01", "account": "Test"}] for f in funds}}
+        replace_patch = (
+            patch("build_assets.os.replace", side_effect=replace_side_effect)
+            if replace_side_effect is not None
+            else nullcontext()
+        )
 
         buf = io.StringIO()
         exit_code = 0
         with redirect_stdout(buf):
             with patch("build_assets.load_config", return_value=config):
                 with patch("build_assets.load_account_periods", return_value=periods):
-                    with patch("sys.argv", ["build_assets.py"]):
-                        try:
-                            build_assets.main()
-                        except SystemExit as e:
-                            exit_code = e.code or 0
+                    with patch("sys.argv", ["build_assets.py"] + (argv_extra or [])):
+                        with replace_patch:
+                            try:
+                                build_assets.main()
+                            except SystemExit as e:
+                                exit_code = e.code or 0
         return buf.getvalue(), exit_code
 
-    def test_build_assets_missing_sheet_exits_2(self):
-        """Sheet not found in spreadsheet → exit code 2."""
+    def test_build_assets_rejects_funds_flag_exits_1(self):
+        """Step 3 must reject direct --funds without touching existing outputs."""
+        assets_dir = os.path.join(self.tmpdir, "assets")
+        os.makedirs(assets_dir)
+        marker = os.path.join(assets_dir, "Existing_2025.json")
+        with open(marker, "w") as f:
+            json.dump({"account": "Existing"}, f)
+        with open(marker) as f:
+            marker_before = f.read()
+
+        output, code = self._run_build_assets_main(
+            os.path.join(self.tmpdir, "acb.xlsx"),
+            os.path.join(self.tmpdir, "distributions"),
+            assets_dir,
+            ["VBAL"],
+            argv_extra=["--funds", "VBAL"],
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR", output)
+        self.assertIn("--funds is not supported", output)
+        self.assertIn("Step 3", output)
+        self.assertEqual(os.listdir(assets_dir), ["Existing_2025.json"])
+        with open(marker) as f:
+            self.assertEqual(f.read(), marker_before)
+
+    def test_build_assets_missing_sheet_exits_1(self):
+        """Missing ACB sheet exits 1 before writing or deleting any assets."""
         # Create spreadsheet with wrong sheet name
         wb = Workbook()
         ws = wb.active
@@ -718,6 +750,9 @@ class TestExitCodes(unittest.TestCase):
         assets_dir = os.path.join(self.tmpdir, "assets")
         os.makedirs(dist_dir)
         os.makedirs(assets_dir)
+        stale = os.path.join(assets_dir, "Stale_2025.json")
+        with open(stale, "w") as f:
+            json.dump({"account": "Stale"}, f)
 
         # Write a valid distribution JSON
         with open(os.path.join(dist_dir, "VBAL.json"), "w") as f:
@@ -726,8 +761,89 @@ class TestExitCodes(unittest.TestCase):
             ]), f)
 
         output, code = self._run_build_assets_main(xls_path, dist_dir, assets_dir, ["VBAL"])
-        self.assertEqual(code, 2)
-        self.assertIn("WARNING", output)
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR", output)
+        self.assertIn("Sheet 'VBAL' not found", output)
+        self.assertNotIn("Removed stale asset JSON", output)
+        self.assertEqual(os.listdir(assets_dir), ["Stale_2025.json"])
+
+    def test_build_assets_missing_json_exits_1_before_writing(self):
+        """Missing selected-fund JSON exits 1 before writing or deleting any assets."""
+        wb = make_acb_workbook("VBAL", [("2025-Jan-01", "Buy", 30.0, 100)])
+        ws2 = wb.create_sheet("ZCN")
+        for row in wb["VBAL"].iter_rows(values_only=True):
+            ws2.append(list(row))
+        xls_path = os.path.join(self.tmpdir, "acb.xlsx")
+        wb.save(xls_path)
+
+        dist_dir   = os.path.join(self.tmpdir, "distributions")
+        assets_dir = os.path.join(self.tmpdir, "assets")
+        os.makedirs(dist_dir)
+        os.makedirs(assets_dir)
+        stale = os.path.join(assets_dir, "Existing_2025.json")
+        with open(stale, "w") as f:
+            json.dump({"account": "Existing"}, f)
+        with open(os.path.join(dist_dir, "ZCN.json"), "w") as f:
+            json.dump(dist_json("ZCN", [
+                dist_entry("2025-04-01", 0.18885, returnOfCapital=0.00036)
+            ]), f)
+
+        # ZCN is processed first; VBAL.json is then missing and must abort
+        # before any asset files are written or stale files deleted.
+        output, code = self._run_build_assets_main(
+            xls_path, dist_dir, assets_dir, ["ZCN", "VBAL"])
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR", output)
+        self.assertIn("VBAL.json not found", output)
+        self.assertNotIn("Removed stale asset JSON", output)
+        self.assertEqual(os.listdir(assets_dir), ["Existing_2025.json"])
+
+    def test_build_assets_failed_write_preserves_existing_file_and_exits_1(self):
+        """A failed os.replace leaves last-known-good JSON intact and no temp file."""
+        wb = make_acb_workbook("VBAL", [("2025-Jan-01", "Buy", 30.0, 100)])
+        xls_path = os.path.join(self.tmpdir, "acb.xlsx")
+        wb.save(xls_path)
+
+        dist_dir   = os.path.join(self.tmpdir, "distributions")
+        assets_dir = os.path.join(self.tmpdir, "assets")
+        os.makedirs(dist_dir)
+        os.makedirs(assets_dir)
+        existing = os.path.join(assets_dir, "Test_2025.json")
+        with open(existing, "w") as f:
+            json.dump({"account": "Test", "VBAL": [{"date": "2020-01-01", "ownedShares": 999.0}]}, f)
+        with open(existing) as f:
+            before = f.read()
+        with open(os.path.join(dist_dir, "VBAL.json"), "w") as f:
+            json.dump(dist_json("VBAL", [
+                dist_entry("2025-04-01", 0.18885, returnOfCapital=0.00036)
+            ]), f)
+
+        output, code = self._run_build_assets_main(
+            xls_path, dist_dir, assets_dir, ["VBAL"],
+            replace_side_effect=OSError("simulated replace failure"),
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR", output)
+        self.assertIn("Failed to write", output)
+        self.assertIn("simulated replace failure", output)
+        self.assertEqual(os.listdir(assets_dir), ["Test_2025.json"])
+        with open(existing) as f:
+            self.assertEqual(f.read(), before)
+
+    def test_run_t3_build_step_argv_omits_funds_for_step3(self):
+        """--funds applies to steps 1/2/4 but must never be forwarded to step 3."""
+        import run_t3
+        args = argparse.Namespace(
+            config="config.json", year=None, funds=["VBAL", "ZCN"], dry_run=False)
+        for step in (1, 2, 4):
+            argv = run_t3.build_step_argv(args, step)
+            self.assertIn("--funds", argv)
+            self.assertEqual(argv[argv.index("--funds") + 1:], ["VBAL", "ZCN"])
+        argv3 = run_t3.build_step_argv(args, 3)
+        self.assertEqual(argv3[0], "build_assets.py")
+        self.assertNotIn("--funds", argv3)
+        self.assertNotIn("VBAL", argv3)
+        self.assertIn("--config", argv3)
 
     def test_build_assets_missing_balance_exits_2(self):
         """No transactions before record date → share balance None → exit code 2."""

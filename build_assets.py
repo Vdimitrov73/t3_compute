@@ -309,6 +309,10 @@ def sanitize_filename(name):
 def main():
     configure_utf8_stdio()
     args = parse_args()
+    if args.funds:
+        print(c(RED, "  ERROR: --funds is not supported for Step 3 (build_assets.py)."))
+        print(c(DIM,  "         Step 3 writes complete per-account snapshots; re-run without --funds."))
+        sys.exit(1)
     cfg  = load_config(args.config)
 
     # Apply CLI overrides
@@ -322,8 +326,6 @@ def main():
     xls_path   = cfg["acb_spreadsheet"]
     col_date   = cfg["col_indices"]["date"]
     col_share  = cfg["col_indices"]["share_balance"]
-
-    os.makedirs(assets_dir, exist_ok=True)
 
     # ── Prerequisite check ────────────────────────────────────────────────────
     if not os.path.exists(xls_path):
@@ -371,8 +373,9 @@ def main():
     for fund in funds:
         json_path = os.path.join(dist_dir, f"{fund}.json")
         if not os.path.exists(json_path):
-            print(c(YELLOW, f"  WARNING: {json_path} not found — skipping {fund}."))
-            continue
+            print(c(RED, f"  ERROR: {json_path} not found — cannot process {fund}."))
+            print(c(DIM,  "         Run Step 1 (parse_t3_pdfs.py) or restore the missing distribution JSON."))
+            sys.exit(1)
 
         with open(json_path) as f:
             t3 = json.load(f)
@@ -420,11 +423,10 @@ def main():
                     available = ', '.join(_wb.sheet_names())
             except Exception:
                 available = "unknown"
-            print(c(YELLOW, f"  WARNING: Sheet '{fund}' not found in {os.path.basename(xls_path)}"))
-            print(c(DIM,    f"           Available sheets: {available}"))
-            print(c(DIM,    f"           Sheet name must match fund ticker exactly."))
-            warning_count += 1
-            continue
+            print(c(RED, f"  ERROR: Sheet '{fund}' not found in {os.path.basename(xls_path)}"))
+            print(c(DIM,    f"         Available sheets: {available}"))
+            print(c(DIM,    f"         Sheet name must match fund ticker exactly."))
+            sys.exit(1)
 
         # Build date → shares map
         shares_by_date = {}
@@ -480,6 +482,7 @@ def main():
         sanitized_owner[fname] = account
 
     # Write one JSON per account
+    os.makedirs(assets_dir, exist_ok=True)
     print()
     written_files = set()
     for account, funds_data in accounts_data.items():
@@ -489,27 +492,38 @@ def main():
 
         out_name = f"{sanitize_filename(account)}_{tax_year}.json"
         out_path = os.path.join(assets_dir, out_name)
+        tmp_path = out_path + ".tmp"
 
-        with open(out_path, "w", encoding="utf-8") as f:
-            def json_str(s):
-                return json.dumps(s, ensure_ascii=False)
-            lines = ['{\n']
-            items = list(output.items())
-            for i, (key, val) in enumerate(items):
-                comma = "," if i < len(items) - 1 else ""
-                if key == "account":
-                    lines.append(f'  "account": {json_str(val)},\n')
-                else:
-                    lines.append(f'  {json_str(key)}: [\n')
-                    for j, entry in enumerate(val):
-                        entry_comma = "," if j < len(val) - 1 else ""
-                        lines.append(
-                            f'    {{ "date": {json_str(entry["date"])}, '
-                            f'"ownedShares": {entry["ownedShares"]} }}{entry_comma}\n'
-                        )
-                    lines.append(f'  ]{comma}\n')
-            lines.append('}')
-            f.writelines(lines)
+        try:
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                def json_str(s):
+                    return json.dumps(s, ensure_ascii=False)
+                lines = ['{\n']
+                items = list(output.items())
+                for i, (key, val) in enumerate(items):
+                    comma = "," if i < len(items) - 1 else ""
+                    if key == "account":
+                        lines.append(f'  "account": {json_str(val)},\n')
+                    else:
+                        lines.append(f'  {json_str(key)}: [\n')
+                        for j, entry in enumerate(val):
+                            entry_comma = "," if j < len(val) - 1 else ""
+                            lines.append(
+                                f'    {{ "date": {json_str(entry["date"])}, '
+                                f'"ownedShares": {entry["ownedShares"]} }}{entry_comma}\n'
+                            )
+                        lines.append(f'  ]{comma}\n')
+                lines.append('}')
+                f.writelines(lines)
+            os.replace(tmp_path, out_path)
+        except OSError as ex:
+            if os.path.exists(tmp_path):
+                try:
+                    os.remove(tmp_path)
+                except OSError:
+                    pass
+            print(c(RED, f"  ERROR: Failed to write {out_path}: {ex}"))
+            sys.exit(1)
 
         written_files.add(out_name)
         print(c(GREEN,  f"  Saved: {out_path}"))
