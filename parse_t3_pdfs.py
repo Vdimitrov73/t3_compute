@@ -123,6 +123,16 @@ def fmt(v):
         s = f"{v:.9f}".rstrip("0").rstrip(".")
     return s
 
+def _warn_if_cash_split_mismatch(dist, cash, non_cash, fund_name, warnings):
+    """Cash plus non-cash must equal the total; otherwise a row was misread."""
+    total = float(dist["total"])
+    if abs(cash + non_cash - total) <= 0.00002:
+        return
+    msg = (f"{fund_name} {dist.get('recordDate', '?')}: cash {cash:g} + non-cash "
+           f"{non_cash:g} does not equal total {total:g}")
+    warnings.append(msg)
+    print(c(YELLOW, f"  WARNING: {msg}"))
+
 # ── Core extractor ────────────────────────────────────────────────────────────
 
 def extract_distributions(pdf_path, fund_name, calc_method_override=None):
@@ -428,21 +438,19 @@ def extract_distributions(pdf_path, fund_name, calc_method_override=None):
 
         # capitalGainsDistributedAsCash flag
         cash_total = rec["_cash"] if rec["_cash"] is not None else 0.0
-        if calc_method == "PERCENT":
-            cash_total = cash_total / 100.0 * dist["total"]
         if dist.get("capitalGains") and cash_total and abs(cash_total - dist["total"]) < 1e-9:
             dist["capitalGainsDistributedAsCash"] = True
 
         # Phantom (non-cash) distribution detection
         non_cash = rec["_non_cash"] if rec["_non_cash"] is not None else 0.0
         if non_cash > 0:
-            total_val = dist["total"]
             cash = rec["_cash"] if rec["_cash"] is not None else 0.0
-            if calc_method == "PERCENT":
-                non_cash = non_cash / 100.0 * total_val
-                cash     = cash     / 100.0 * total_val
             dist["_cashAmount"]    = cash
             dist["_nonCashAmount"] = non_cash
+
+        if rec["_cash"] is not None or rec["_non_cash"] is not None:
+            _warn_if_cash_split_mismatch(
+                dist, cash_total, dist.get("_nonCashAmount", 0.0), fund_name, warnings)
 
         _warn_if_components_mismatch(dist, fund_name, warnings)
         distributions.append(dist)
@@ -492,7 +500,7 @@ def write_acb_excel(result, output_path):
     for d in result["distributions"]:
         date_raw = d.get("recordDate", "")
         roc      = d.get("returnOfCapital", 0)
-        non_cash = d.get("_nonCashAmount", 0)
+        non_cash = d.get("_nonCashAmount", d.get("nonCashCapitalGains", 0))
 
         try:
             dt = datetime.strptime(date_raw, "%Y-%m-%d")
@@ -726,10 +734,6 @@ def extract_distributions_from_xls(xls_path, fund_name, calc_method_override=Non
 
         non_cash = cell_float(ROW_NONCASH, col0) or 0.0
         cash_val = cell_float(ROW_CASH,    col0)
-        if method == "PERCENT":
-            non_cash = total * non_cash / 100.0
-            cash_val = None if cash_val is None else total * cash_val / 100.0
-        cash     = cash_val if cash_val is not None else total
 
         dist = {
             "recordDate":  record_date,
@@ -751,18 +755,17 @@ def extract_distributions_from_xls(xls_path, fund_name, calc_method_override=Non
 
         # ── Tag phantom (non-cash) capital gains ──────────────────────────────
         cap_gains = dist.get("capitalGains", 0.0)
-        if non_cash > 0.0 and cap_gains > 0.0:
-            if abs(cash) < 0.0001:
-                # Fully phantom — no cash received for the cap gains portion
-                dist["nonCashCapitalGains"] = round(cap_gains, 7)
-            elif non_cash < total:
-                # Partially phantom
-                dist["nonCashCapitalGains"] = round(non_cash, 7)
-                if non_cash < cap_gains:
-                    dist["capitalGainsDistributedAsCash"] = False
-        elif cap_gains > 0.0 and non_cash == 0.0:
-            # Fully cash — cap gains distributed as cash
+        if non_cash > 0.0:
+            # Same rule as the PDF parser: every non-cash dollar raises ACB
+            dist["nonCashCapitalGains"] = round(non_cash, 7)
+            if non_cash < cap_gains:
+                dist["capitalGainsDistributedAsCash"] = False
+        elif cap_gains > 0.0:
             dist["capitalGainsDistributedAsCash"] = True
+
+        if cash_val is not None or non_cash > 0.0:
+            _warn_if_cash_split_mismatch(
+                dist, cash_val or 0.0, non_cash, fund_name, warnings)
 
         _warn_if_components_mismatch(dist, fund_name, warnings)
         distributions.append(dist)
@@ -856,7 +859,7 @@ def main():
             for d in result["distributions"]:
                 rec_date = d.get("recordDate", "")
                 total    = d.get("total", 0)
-                non_cash = d.get("_nonCashAmount", 0)
+                non_cash = d.get("_nonCashAmount", d.get("nonCashCapitalGains", 0))
 
                 parts = []
                 for label, key in [
