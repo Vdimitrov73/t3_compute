@@ -1714,21 +1714,39 @@ class TestExitCodes(unittest.TestCase):
 
     # ── H2: shared strict sheet date parser ───────────────────────────────────
 
-    def _run_update_acb_main(self, config):
+    def _run_update_acb_main(self, config, dry_run=False):
         import update_acb
         import io
         from contextlib import redirect_stdout
 
+        argv = ["update_acb.py"] + (["--dry-run"] if dry_run else [])
         buf = io.StringIO()
         exit_code = 0
         with redirect_stdout(buf):
             with patch("update_acb.load_config", return_value=config):
-                with patch("sys.argv", ["update_acb.py"]):
+                with patch("sys.argv", argv):
                     try:
                         update_acb.main()
                     except SystemExit as e:
                         exit_code = e.code or 0
         return buf.getvalue(), exit_code
+
+    def _write_step2_fixture(self, name, wb, roc_date="2025-Dec-31"):
+        d = os.path.join(self.tmpdir, name)
+        dist_dir = os.path.join(d, "distributions")
+        os.makedirs(dist_dir, exist_ok=True)
+        xls_path = os.path.join(d, "acb.xlsx")
+        wb.save(xls_path)
+        with open(os.path.join(dist_dir, "VBAL.json"), "w", encoding="utf-8") as f:
+            json.dump(dist_json("VBAL", [
+                dist_entry(roc_date, 0.18885, returnOfCapital=0.00036)
+            ]), f)
+        config = {
+            "tax_year": "2025", "year": "2025", "base_dir": d,
+            "acb_spreadsheet": xls_path, "funds": ["VBAL"],
+            "dist_dir": dist_dir, "col_indices": {"date": 0, "share_balance": 6},
+        }
+        return xls_path, config
 
     def test_update_acb_invalid_sheet_dates_skip_sheet_exit_2(self):
         """Invalid column A dates on Buy/Sell/ROC rows skip sheet before mutation."""
@@ -1865,6 +1883,190 @@ class TestExitCodes(unittest.TestCase):
                 with open(os.path.join(assets3, "Test_2025.json"), encoding="utf-8") as f:
                     data = json.load(f)
                 self.assertEqual(data["VBAL"][0]["ownedShares"], 100.0)
+
+    # ── V3: blank formula fill / override guard ───────────────────────────────
+
+    def test_update_acb_fills_blank_new_buy_first_and_last_row(self):
+        """Blank F-J on first/last Buy rows are filled and saved when ROC inserts."""
+        import update_acb
+        from openpyxl import load_workbook
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "VBAL"
+        ws.append(["Date", "Transaction", "Price / Share", "Shares", "Commission",
+                   "Capital Gains", "Share Balance", "ACB Change", "ACB", "ACB / Share"])
+        ws.append(["2025-Jan-01", "Buy", 25.0, 100, 9.99])     # row 2: blank F-J
+        ws.append(["2025-Jun-01", "Sell", 26.0, 10, 9.99])     # row 3: existing formulas
+        update_acb.write_formulas(ws, 3, None)
+        ws.append(["2025-Oct-01", "Buy", 27.0, 20, 9.99])      # row 4: blank F-J
+        self.assertEqual(update_acb.find_manual_overrides(ws, 4), [])
+
+        xls_path, config = self._write_step2_fixture("blank_buy_first_last", wb)
+        output, code = self._run_update_acb_main(config)
+        self.assertEqual(code, 0, output)
+        ws2 = load_workbook(xls_path)["VBAL"]
+        for r in (2, 4):
+            expected = update_acb._standard_row_formulas(r)
+            for col in range(6, 11):
+                self.assertEqual(ws2.cell(r, col).value, expected[col])
+        self.assertEqual(ws2.cell(5, 2).value, "ROC")
+        self.assertEqual(ws2.cell(5, 1).value, "2025-Dec-31")
+
+    def test_update_acb_fills_partly_blank_sell_preserving_styles(self):
+        """Fill only blank F-J cells on Sell row and preserve existing styles."""
+        import update_acb
+        from openpyxl import load_workbook
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "VBAL"
+        ws.append(["Date", "Transaction", "Price / Share", "Shares", "Commission",
+                   "Capital Gains", "Share Balance", "ACB Change", "ACB", "ACB / Share"])
+        ws.append(["2025-Jan-01", "Buy", 25.0, 100, 9.99])
+        update_acb.write_formulas(ws, 2, None)
+        ws.append(["2025-Jun-01", "Sell", 26.0, 10, 9.99])
+        update_acb.write_formulas(ws, 3, None)
+        ws.cell(3, 6).value = None    # F blank (None)
+        ws.cell(3, 8).value = None    # H blank (None)
+        ws.cell(3, 9).value = ""      # I blank (empty string)
+        for col in range(6, 11):
+            cell = ws.cell(3, col)
+            cell.number_format = "0.0000"
+            cell.font = Font(name="Courier New", size=12, bold=True, color="FF00AA")
+            cell.fill = PatternFill("solid", fgColor="11CC33")
+            cell.alignment = Alignment(horizontal="center", vertical="top")
+        self.assertEqual(update_acb.find_manual_overrides(ws, 3), [])
+
+        xls_path, config = self._write_step2_fixture("partial_sell_styles", wb)
+
+        def style_sig(c):
+            return (c.number_format, c.font.name, c.font.size, c.font.bold,
+                    c.font.color.rgb if c.font.color else None,
+                    c.fill.fill_type, c.fill.start_color.rgb,
+                    c.alignment.horizontal, c.alignment.vertical)
+
+        before = load_workbook(xls_path)["VBAL"]
+        before_styles = {c: style_sig(before.cell(3, c)) for c in range(6, 11)}
+
+        output, code = self._run_update_acb_main(config)
+        self.assertEqual(code, 0, output)
+        ws2 = load_workbook(xls_path)["VBAL"]
+        expected = update_acb._standard_row_formulas(3)
+        for col in range(6, 11):
+            self.assertEqual(ws2.cell(3, col).value, expected[col])
+            self.assertEqual(style_sig(ws2.cell(3, col)), before_styles[col])
+
+    def test_update_acb_manual_nonblank_values_still_skip_exit_2(self):
+        """Manual 0, 9999 and custom formula on a transaction row still skip."""
+        import update_acb
+        from openpyxl import load_workbook
+
+        cases = [("zero", 9, 0, "I2"),
+                 ("9999", 9, 9999, "I2"),
+                 ("custom", 10, "=ROUND(I2/G2,3)", "J2")]
+        for label, col, val, cell_ref in cases:
+            with self.subTest(label=label):
+                wb = Workbook()
+                ws = wb.active
+                ws.title = "VBAL"
+                ws.append(["Date", "Transaction", "Price / Share", "Shares", "Commission",
+                           "Capital Gains", "Share Balance", "ACB Change", "ACB", "ACB / Share"])
+                ws.append(["2025-Jan-01", "Buy", 25.0, 100, 9.99])
+                update_acb.write_formulas(ws, 2, None)
+                ws.cell(2, col).value = val
+                xls_path, config = self._write_step2_fixture(
+                    f"manual_{label}", wb, roc_date="2025-Apr-01")
+                output, code = self._run_update_acb_main(config)
+                self.assertEqual(code, 2)
+                self.assertIn("Manual formula override", output)
+                self.assertIn(cell_ref, output)
+                self.assertNotIn("INSERTED", output)
+                ws2 = load_workbook(xls_path)["VBAL"]
+                self.assertEqual(ws2.max_row, 2)
+                self.assertEqual(ws2.cell(2, col).value, val)
+
+    def test_update_acb_dividend_row_never_gets_formulas(self):
+        """Dividend rows stay strict for overrides and are skipped by fill."""
+        import update_acb
+        from openpyxl import load_workbook
+
+        # Scenario 1: blank F-J on Dividend row -> strict override, sheet skipped
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "VBAL"
+        ws.append(["Date", "Transaction", "Price / Share", "Shares", "Commission",
+                   "Capital Gains", "Share Balance", "ACB Change", "ACB", "ACB / Share"])
+        ws.append(["2025-Jan-01", "Buy", 25.0, 100, 9.99])        # row 2 blank
+        ws.append(["2025-Feb-01", "Dividend", 0.20, None, None])  # row 3 blank (unsupported)
+        ws.append(["2025-Jun-01", "Sell", 26.0, 10, 9.99])        # row 4 standard
+        update_acb.write_formulas(ws, 4, None)
+        self.assertIn("F3", update_acb.find_manual_overrides(ws, 4))
+        xls1, config1 = self._write_step2_fixture("dividend_blank", wb)
+        output1, code1 = self._run_update_acb_main(config1)
+        self.assertEqual(code1, 2)
+        self.assertIn("Manual formula override", output1)
+        self.assertNotIn("INSERTED", output1)
+        ws1 = load_workbook(xls1)["VBAL"]
+        for col in range(6, 11):
+            self.assertIsNone(ws1.cell(3, col).value)
+
+        # Scenario 2: Dividend row with standard formulas keeps them and styles;
+        # fill only affects the blank Buy row.
+        wb2 = Workbook()
+        ws2 = wb2.active
+        ws2.title = "VBAL"
+        ws2.append(["Date", "Transaction", "Price / Share", "Shares", "Commission",
+                    "Capital Gains", "Share Balance", "ACB Change", "ACB", "ACB / Share"])
+        ws2.append(["2025-Jan-01", "Buy", 25.0, 100, 9.99])        # row 2 blank
+        ws2.append(["2025-Feb-01", "Dividend", 0.20, None, None])  # row 3 standard + style
+        update_acb.write_formulas(ws2, 3, None)
+        ws2.append(["2025-Jun-01", "Sell", 26.0, 10, 9.99])        # row 4 standard
+        update_acb.write_formulas(ws2, 4, None)
+        for col in range(6, 11):
+            ws2.cell(3, col).font = Font(name="Courier New", bold=True, color="FF00AA")
+            ws2.cell(3, col).fill = PatternFill("solid", fgColor="11CC33")
+        self.assertEqual(update_acb.find_manual_overrides(ws2, 4), [])
+        xls2, config2 = self._write_step2_fixture("dividend_valid", wb2)
+        dividend_expected = update_acb._standard_row_formulas(3)
+        output2, code2 = self._run_update_acb_main(config2)
+        self.assertEqual(code2, 0, output2)
+        out_ws = load_workbook(xls2)["VBAL"]
+        for col in range(6, 11):
+            self.assertEqual(out_ws.cell(3, col).value, dividend_expected[col])
+            self.assertTrue(out_ws.cell(3, col).font.bold)
+            self.assertEqual(out_ws.cell(3, col).fill.start_color.rgb, "0011CC33")
+        buy_expected = update_acb._standard_row_formulas(2)
+        for col in range(6, 11):
+            self.assertEqual(out_ws.cell(2, col).value, buy_expected[col])
+
+    def test_update_acb_fill_dry_run_leaves_file_unchanged(self):
+        """Dry run must not save filled formulas or modify the workbook."""
+        import update_acb
+        from openpyxl import load_workbook
+
+        wb = Workbook()
+        ws = wb.active
+        ws.title = "VBAL"
+        ws.append(["Date", "Transaction", "Price / Share", "Shares", "Commission",
+                   "Capital Gains", "Share Balance", "ACB Change", "ACB", "ACB / Share"])
+        ws.append(["2025-Jan-01", "Buy", 25.0, 100, 9.99])   # row 2 blank F-J
+        ws.append(["2025-Jun-01", "Sell", 26.0, 10, 9.99])   # row 3 standard
+        update_acb.write_formulas(ws, 3, None)
+        xls_path, config = self._write_step2_fixture("dry_run_blank", wb, roc_date="2025-Dec-31")
+        with open(xls_path, "rb") as f:
+            before_bytes = f.read()
+        output, code = self._run_update_acb_main(config, dry_run=True)
+        self.assertEqual(code, 0, output)
+        self.assertIn("Dry-run", output)
+        with open(xls_path, "rb") as f:
+            self.assertEqual(f.read(), before_bytes)
+        self.assertFalse([f for f in os.listdir(os.path.dirname(xls_path))
+                          if f.endswith(".bak.xlsx")])
+        ws2 = load_workbook(xls_path)["VBAL"]
+        self.assertEqual(ws2.max_row, 3)
+        for col in range(6, 11):
+            self.assertIsNone(ws2.cell(2, col).value)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
