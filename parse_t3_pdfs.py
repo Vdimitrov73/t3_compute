@@ -173,6 +173,7 @@ def extract_distributions(pdf_path, fund_name, calc_method_override=None):
     distributions = []
     warnings = []
     dist_x = []   # column x-positions; reused on continuation pages with no header
+    dist_nums = []  # header numbers aligned with dist_x ("Distribution N")
     records = []  # distributions accumulated raw across all pages
     col_to_record = {}  # column index -> record from the most recent table layout
 
@@ -215,8 +216,9 @@ def extract_distributions(pdf_path, fund_name, calc_method_override=None):
         return True
 
     for page_no, (rows, sorted_tops) in enumerate(pages_rows, start=1):
-        # ── Find distribution column x-positions ─────────────────────────────
+        # ── Find distribution column x-positions and header numbers ──────────
         page_dist_x = []
+        page_dist_nums = []
         for top in sorted_tops:
             rw    = rows[top]
             texts = [w["text"] for w in rw]
@@ -224,13 +226,16 @@ def extract_distributions(pdf_path, fund_name, calc_method_override=None):
                 i = 0
                 while i < len(rw):
                     if rw[i]["text"] == "Distribution" and i+1 < len(rw) and rw[i+1]["text"].isdigit():
-                        page_dist_x.append(rw[i]["x0"]); i += 2
+                        page_dist_x.append(rw[i]["x0"])
+                        page_dist_nums.append(rw[i+1]["text"])
+                        i += 2
                     else:
                         i += 1
                 if page_dist_x:
                     break
         if page_dist_x:
             dist_x = page_dist_x
+            dist_nums = page_dist_nums
         if not dist_x:
             continue
 
@@ -342,22 +347,26 @@ def extract_distributions(pdf_path, fund_name, calc_method_override=None):
                 continue
 
             rec_date = page_fields.get("recordDate")
+            identity_num = dist_nums[col] if col < len(dist_nums) else None
             if rec_date:
-                # Repeated header: align with same column's record if dates match.
+                # Repeated header: identity is (header number, record date).
                 target = None
                 col_rec = col_to_record.get(col)
                 if (col_rec is not None
+                        and col_rec.get("_header_num") == identity_num
                         and col_rec["_fields"].get("recordDate") == rec_date
                         and id(col_rec) not in matched_targets):
                     target = col_rec
                 if target is None:
                     for rec in prev_records:
                         if (id(rec) not in matched_targets
+                                and rec.get("_header_num") == identity_num
                                 and rec["_fields"].get("recordDate") == rec_date):
                             target = rec
                             break
                 if target is None:
-                    target = {"_fields": {}, "_cash": None, "_non_cash": None}
+                    target = {"_fields": {}, "_cash": None, "_non_cash": None,
+                              "_header_num": identity_num}
                     records.append(target)
             else:
                 # Continuation page: merge by column alignment into prior record.

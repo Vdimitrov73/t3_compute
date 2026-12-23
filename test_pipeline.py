@@ -2068,6 +2068,120 @@ class TestExitCodes(unittest.TestCase):
         for col in range(6, 11):
             self.assertIsNone(ws2.cell(2, col).value)
 
+    # ── Multi-page PDF distribution identity ──────────────────────────────────
+
+    def _extract_fake_pdf_pages(self, pages):
+        import parse_t3_pdfs
+        import io
+        from contextlib import redirect_stdout
+
+        class _FakePage:
+            def __init__(self, words): self._words = words
+            def extract_words(self): return self._words
+        class _FakePdf:
+            def __init__(self, pages): self.pages = pages
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            with patch("parse_t3_pdfs.pdfplumber.open",
+                       return_value=_FakePdf([_FakePage(p) for p in pages])):
+                result = parse_t3_pdfs.extract_distributions(
+                    "fake.pdf", "TEST", calc_method_override="RATE")
+        return result, buf.getvalue()
+
+    @staticmethod
+    def _pdf_page_words(header_num=None, rec=None, pay=None, total=None,
+                        boxes=(), x=200):
+        def w(text, x0, top):
+            return {"text": text, "x0": x0, "top": top}
+        words = []
+        if header_num is not None:
+            words += [w("Distribution", x, 100), w(str(header_num), x + 30, 100)]
+        top = 140
+        if total is not None:
+            words += [w("Total Income ($) per unit being", 10, top), w(str(total), x, top)]
+            top += 20
+        if rec is not None:
+            words += [w("R e c o r d", 10, top), w(rec, x, top)]
+            top += 20
+        if pay is not None:
+            words += [w("P a y m e n t", 10, top), w(pay, x, top)]
+            top += 20
+        for box, val in boxes:
+            words += [w(str(box), 10, top), w(str(val), x, top)]
+            top += 20
+        return words
+
+    def test_parse_t3_multipage_same_date_different_numbers(self):
+        """Same record date with different header numbers keeps both distributions."""
+        # Different values
+        result, out = self._extract_fake_pdf_pages([
+            self._pdf_page_words(1, "2025-12-30", "2025-12-30", "0.02", [("21", "0.02")]),
+            self._pdf_page_words(2, "2025-12-30", "2025-12-30", "0.0062", [("42", "0.0062")]),
+        ])
+        dists = result["distributions"]
+        self.assertEqual(len(dists), 2)
+        self.assertEqual(dists[0]["total"], 0.02)
+        self.assertEqual(dists[0]["capitalGains"], 0.02)
+        self.assertEqual(dists[1]["total"], 0.0062)
+        self.assertEqual(dists[1]["returnOfCapital"], 0.0062)
+        self.assertNotIn("component_warnings", result)
+
+        # Identical values on different distribution numbers are still both kept
+        result2, out2 = self._extract_fake_pdf_pages([
+            self._pdf_page_words(1, "2025-12-30", "2025-12-30", "0.02", [("21", "0.02")]),
+            self._pdf_page_words(2, "2025-12-30", "2025-12-30", "0.02", [("21", "0.02")]),
+        ])
+        dists2 = result2["distributions"]
+        self.assertEqual(len(dists2), 2)
+        self.assertTrue(all(d["total"] == 0.02 and d["capitalGains"] == 0.02 for d in dists2))
+        self.assertNotIn("component_warnings", result2)
+
+    def test_parse_t3_multipage_repeated_header_merges(self):
+        """Repeated header with same number and record date merges fields."""
+        result, out = self._extract_fake_pdf_pages([
+            self._pdf_page_words(1, "2025-04-01", "2025-04-15", "0.02", [("21", "0.01")]),
+            self._pdf_page_words(1, "2025-04-01", "2025-04-15", "0.02", [("42", "0.01")]),
+        ])
+        dists = result["distributions"]
+        self.assertEqual(len(dists), 1)
+        self.assertEqual(dists[0]["total"], 0.02)
+        self.assertEqual(dists[0]["capitalGains"], 0.01)
+        self.assertEqual(dists[0]["returnOfCapital"], 0.01)
+        self.assertNotIn("component_warnings", result)
+
+    def test_parse_t3_multipage_headerless_continuation_merges(self):
+        """Headerless continuation page keeps column alignment with prior page."""
+        result, out = self._extract_fake_pdf_pages([
+            self._pdf_page_words(1, "2025-04-01", "2025-04-15", "0.02", [("21", "0.01")]),
+            self._pdf_page_words(None, None, None, None, [("42", "0.01")]),
+        ])
+        dists = result["distributions"]
+        self.assertEqual(len(dists), 1)
+        self.assertEqual(dists[0]["total"], 0.02)
+        self.assertEqual(dists[0]["capitalGains"], 0.01)
+        self.assertEqual(dists[0]["returnOfCapital"], 0.01)
+        self.assertNotIn("component_warnings", result)
+
+    def test_parse_t3_multipage_conflicting_repeated_header_warns(self):
+        """Conflicting repeated header values warn and leave the original intact."""
+        result, out = self._extract_fake_pdf_pages([
+            self._pdf_page_words(1, "2025-04-01", "2025-04-15", "1.0",
+                                 [("21", "0.5"), ("42", "0.5")]),
+            self._pdf_page_words(1, "2025-04-01", "2025-04-15", "1.0",
+                                 [("21", "0.6"), ("42", "0.5")]),
+        ])
+        dists = result["distributions"]
+        self.assertEqual(len(dists), 1)
+        self.assertEqual(dists[0]["total"], 1.0)
+        self.assertEqual(dists[0]["capitalGains"], 0.5)
+        self.assertEqual(dists[0]["returnOfCapital"], 0.5)
+        warnings = result["component_warnings"]
+        self.assertTrue(any("conflicting capitalGains" in w for w in warnings))
+        self.assertIn("WARNING", out)
+
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # First-Run Setup Wizard
