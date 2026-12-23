@@ -123,6 +123,16 @@ def fmt(v):
         s = f"{v:.9f}".rstrip("0").rstrip(".")
     return s
 
+def _warn_if_cash_split_mismatch(dist, cash, non_cash, fund_name, warnings):
+    """Cash plus non-cash must equal the total; otherwise a row was misread."""
+    total = float(dist["total"])
+    if abs(cash + non_cash - total) <= 0.00002:
+        return
+    msg = (f"{fund_name} {dist.get('recordDate', '?')}: cash {cash:g} + non-cash "
+           f"{non_cash:g} does not equal total {total:g}")
+    warnings.append(msg)
+    print(c(YELLOW, f"  WARNING: {msg}"))
+
 # ── Core extractor ────────────────────────────────────────────────────────────
 
 def extract_distributions(pdf_path, fund_name, calc_method_override=None):
@@ -173,6 +183,7 @@ def extract_distributions(pdf_path, fund_name, calc_method_override=None):
     distributions = []
     warnings = []
     dist_x = []   # column x-positions; reused on continuation pages with no header
+    dist_nums = []  # header numbers aligned with dist_x ("Distribution N")
     records = []  # distributions accumulated raw across all pages
     col_to_record = {}  # column index -> record from the most recent table layout
 
@@ -215,8 +226,9 @@ def extract_distributions(pdf_path, fund_name, calc_method_override=None):
         return True
 
     for page_no, (rows, sorted_tops) in enumerate(pages_rows, start=1):
-        # ── Find distribution column x-positions ─────────────────────────────
+        # ── Find distribution column x-positions and header numbers ──────────
         page_dist_x = []
+        page_dist_nums = []
         for top in sorted_tops:
             rw    = rows[top]
             texts = [w["text"] for w in rw]
@@ -224,13 +236,16 @@ def extract_distributions(pdf_path, fund_name, calc_method_override=None):
                 i = 0
                 while i < len(rw):
                     if rw[i]["text"] == "Distribution" and i+1 < len(rw) and rw[i+1]["text"].isdigit():
-                        page_dist_x.append(rw[i]["x0"]); i += 2
+                        page_dist_x.append(rw[i]["x0"])
+                        page_dist_nums.append(rw[i+1]["text"])
+                        i += 2
                     else:
                         i += 1
                 if page_dist_x:
                     break
         if page_dist_x:
             dist_x = page_dist_x
+            dist_nums = page_dist_nums
         if not dist_x:
             continue
 
@@ -342,22 +357,26 @@ def extract_distributions(pdf_path, fund_name, calc_method_override=None):
                 continue
 
             rec_date = page_fields.get("recordDate")
+            identity_num = dist_nums[col] if col < len(dist_nums) else None
             if rec_date:
-                # Repeated header: align with same column's record if dates match.
+                # Repeated header: identity is (header number, record date).
                 target = None
                 col_rec = col_to_record.get(col)
                 if (col_rec is not None
+                        and col_rec.get("_header_num") == identity_num
                         and col_rec["_fields"].get("recordDate") == rec_date
                         and id(col_rec) not in matched_targets):
                     target = col_rec
                 if target is None:
                     for rec in prev_records:
                         if (id(rec) not in matched_targets
+                                and rec.get("_header_num") == identity_num
                                 and rec["_fields"].get("recordDate") == rec_date):
                             target = rec
                             break
                 if target is None:
-                    target = {"_fields": {}, "_cash": None, "_non_cash": None}
+                    target = {"_fields": {}, "_cash": None, "_non_cash": None,
+                              "_header_num": identity_num}
                     records.append(target)
             else:
                 # Continuation page: merge by column alignment into prior record.
@@ -419,21 +438,19 @@ def extract_distributions(pdf_path, fund_name, calc_method_override=None):
 
         # capitalGainsDistributedAsCash flag
         cash_total = rec["_cash"] if rec["_cash"] is not None else 0.0
-        if calc_method == "PERCENT":
-            cash_total = cash_total / 100.0 * dist["total"]
         if dist.get("capitalGains") and cash_total and abs(cash_total - dist["total"]) < 1e-9:
             dist["capitalGainsDistributedAsCash"] = True
 
         # Phantom (non-cash) distribution detection
         non_cash = rec["_non_cash"] if rec["_non_cash"] is not None else 0.0
         if non_cash > 0:
-            total_val = dist["total"]
             cash = rec["_cash"] if rec["_cash"] is not None else 0.0
-            if calc_method == "PERCENT":
-                non_cash = non_cash / 100.0 * total_val
-                cash     = cash     / 100.0 * total_val
             dist["_cashAmount"]    = cash
             dist["_nonCashAmount"] = non_cash
+
+        if rec["_cash"] is not None or rec["_non_cash"] is not None:
+            _warn_if_cash_split_mismatch(
+                dist, cash_total, dist.get("_nonCashAmount", 0.0), fund_name, warnings)
 
         _warn_if_components_mismatch(dist, fund_name, warnings)
         distributions.append(dist)
@@ -483,7 +500,7 @@ def write_acb_excel(result, output_path):
     for d in result["distributions"]:
         date_raw = d.get("recordDate", "")
         roc      = d.get("returnOfCapital", 0)
-        non_cash = d.get("_nonCashAmount", 0)
+        non_cash = d.get("_nonCashAmount", d.get("nonCashCapitalGains", 0))
 
         try:
             dt = datetime.strptime(date_raw, "%Y-%m-%d")
@@ -717,10 +734,6 @@ def extract_distributions_from_xls(xls_path, fund_name, calc_method_override=Non
 
         non_cash = cell_float(ROW_NONCASH, col0) or 0.0
         cash_val = cell_float(ROW_CASH,    col0)
-        if method == "PERCENT":
-            non_cash = total * non_cash / 100.0
-            cash_val = None if cash_val is None else total * cash_val / 100.0
-        cash     = cash_val if cash_val is not None else total
 
         dist = {
             "recordDate":  record_date,
@@ -742,18 +755,17 @@ def extract_distributions_from_xls(xls_path, fund_name, calc_method_override=Non
 
         # ── Tag phantom (non-cash) capital gains ──────────────────────────────
         cap_gains = dist.get("capitalGains", 0.0)
-        if non_cash > 0.0 and cap_gains > 0.0:
-            if abs(cash) < 0.0001:
-                # Fully phantom — no cash received for the cap gains portion
-                dist["nonCashCapitalGains"] = round(cap_gains, 7)
-            elif non_cash < total:
-                # Partially phantom
-                dist["nonCashCapitalGains"] = round(non_cash, 7)
-                if non_cash < cap_gains:
-                    dist["capitalGainsDistributedAsCash"] = False
-        elif cap_gains > 0.0 and non_cash == 0.0:
-            # Fully cash — cap gains distributed as cash
+        if non_cash > 0.0:
+            # Same rule as the PDF parser: every non-cash dollar raises ACB
+            dist["nonCashCapitalGains"] = round(non_cash, 7)
+            if non_cash < cap_gains:
+                dist["capitalGainsDistributedAsCash"] = False
+        elif cap_gains > 0.0:
             dist["capitalGainsDistributedAsCash"] = True
+
+        if cash_val is not None or non_cash > 0.0:
+            _warn_if_cash_split_mismatch(
+                dist, cash_val or 0.0, non_cash, fund_name, warnings)
 
         _warn_if_components_mismatch(dist, fund_name, warnings)
         distributions.append(dist)
@@ -847,7 +859,7 @@ def main():
             for d in result["distributions"]:
                 rec_date = d.get("recordDate", "")
                 total    = d.get("total", 0)
-                non_cash = d.get("_nonCashAmount", 0)
+                non_cash = d.get("_nonCashAmount", d.get("nonCashCapitalGains", 0))
 
                 parts = []
                 for label, key in [

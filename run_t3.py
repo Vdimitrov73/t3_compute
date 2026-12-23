@@ -577,8 +577,8 @@ def build_step_argv(args, step_num):
     argv += ["--config", args.config]
     if args.year:
         argv += ["--year", args.year]
-    # --funds is supported by all steps
-    if args.funds and step_num in (1, 2, 3, 4):
+    # --funds applies to Steps 1, 2 and 4; Step 3 must always run on the full fund set
+    if args.funds and step_num in (1, 2, 4):
         argv += ["--funds"] + args.funds
     # --dry-run is only for step 2
     if step_num == 2 and hasattr(args, "dry_run") and args.dry_run:
@@ -748,7 +748,13 @@ def generate_t3_html(config_path, year_override=None, funds_override=None):
         cfg["tax_year"] = year_override
         ct3._set_derived_paths(cfg, year_override)
     year     = cfg["tax_year"]
-    funds    = ct3.load_distributions(cfg["dist_dir"])
+    if funds_override:
+        selected_funds = list(funds_override)
+    elif cfg.get("funds"):
+        selected_funds = cfg["funds"]
+    else:
+        selected_funds = None
+    funds    = ct3.load_distributions(cfg["dist_dir"], selected_funds=selected_funds)
 
     # Filter to only the requested funds
     if funds_override:
@@ -756,6 +762,8 @@ def generate_t3_html(config_path, year_override=None, funds_override=None):
         if unknown:
             raise ValueError(f"Fund(s) not found in distributions: {', '.join(unknown)}")
         funds = {k: v for k, v in funds.items() if k in funds_override}
+    elif cfg.get("funds"):
+        funds = {k: v for k, v in funds.items() if k in cfg["funds"]}
 
     accounts = ct3.load_assets(cfg["assets_dir"])
     results, _ = ct3.compute_t3(funds, accounts, cfg["tax_rates"])
@@ -1119,7 +1127,9 @@ def main():
         if args.export:
             _do_export(args)
     else:
-        run_step(args.step, args)
+        rc = run_step(args.step, args)
+        if rc != 0:
+            sys.exit(rc)
         if args.export and args.step == 4:
             _do_export(args)
         elif args.export and args.step != 4:
