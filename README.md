@@ -130,7 +130,10 @@ python run_t3.py --help                          Show all options
 1. Download CDS T3 statements from https://ctbsext.posttrade.cds.ca/ctbsExt/
 2. Update `tax_year` in `config.json`
 3. Add a new year block to `account_periods.json`
-4. Enter all Buy/Sell transactions for the year into the ACB spreadsheet
+4. Enter all Buy/Sell transactions for the year into the ACB spreadsheet using
+   **settlement dates** (not trade dates) — Step 3 attributes shares to
+   distribution record dates by transaction date, so T+1/T+2 settlement timing
+   matters
 5. Run Step 1 → Step 2 → Step 3 → Step 4
 6. Export T3 HTML — one CRA-layout slip per brokerage account, ready to print
 

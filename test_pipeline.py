@@ -379,6 +379,65 @@ class TestAcbInsertions(unittest.TestCase):
             (date(2025, 4, 1), -0.5),
         ])
 
+    def test_find_manual_overrides_detects_edited_cell_without_overwriting(self):
+        """Standard template formulas pass; an edited I3 is caught, warned, and untouched."""
+        import io
+        from contextlib import redirect_stdout
+        from unittest.mock import patch
+        from openpyxl import load_workbook
+
+        template = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                                "acb_worksheet_template.xlsx")
+        xls_path = os.path.join(self.tmpdir, "acb.xlsx")
+        shutil.copy2(template, xls_path)
+
+        wb = load_workbook(xls_path)
+        ws = wb["VBAL"]
+        last = self.ua.find_last_data_row(ws)
+        self.assertEqual(self.ua.find_manual_overrides(ws, last), [])
+
+        ws.cell(3, 9).value = 9999   # manual override of I3
+        overrides = self.ua.find_manual_overrides(ws, last)
+        self.assertIn("I3", overrides)
+        wb.save(xls_path)
+
+        dist_dir = os.path.join(self.tmpdir, "distributions")
+        os.makedirs(dist_dir, exist_ok=True)
+        with open(os.path.join(dist_dir, "VBAL.json"), "w") as f:
+            json.dump(dist_json("VBAL", [
+                dist_entry("2025-05-01", 0.18885, returnOfCapital=0.00036)
+            ]), f)
+
+        config = {
+            "tax_year":        "2025",
+            "year":            "2025",
+            "base_dir":        self.tmpdir,
+            "acb_spreadsheet": xls_path,
+            "funds":           ["VBAL"],
+            "dist_dir":        dist_dir,
+            "col_indices":     {"date": 0, "share_balance": 6},
+        }
+
+        buf = io.StringIO()
+        exit_code = 0
+        with redirect_stdout(buf):
+            with patch("update_acb.load_config", return_value=config):
+                with patch("sys.argv", ["update_acb.py"]):
+                    try:
+                        self.ua.main()
+                    except SystemExit as e:
+                        exit_code = e.code or 0
+
+        output = buf.getvalue()
+        self.assertEqual(exit_code, 2)
+        self.assertIn("WARNING", output)
+        self.assertIn("I3", output)
+        wb2 = load_workbook(xls_path)
+        ws2 = wb2["VBAL"]
+        self.assertEqual(ws2.cell(3, 9).value, 9999)
+        dates = [ws2.cell(r, 1).value for r in range(2, ws2.max_row + 1)]
+        self.assertNotIn("2025-May-01", dates)
+
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # 3. T3 box calculations (compute_t3)
@@ -700,6 +759,9 @@ class TestExitCodes(unittest.TestCase):
             ("2025-Jan-01", "Buy", 30.0, 100),
             ("2025-Apr-01", "ROC", 0.00099, None),  # existing ROC
         ])
+        ws = wb["VBAL"]
+        for r in range(2, ws.max_row + 1):
+            update_acb.write_formulas(ws, r, None)
         tmpdir = self.tmpdir
         xls_path = os.path.join(tmpdir, "acb.xlsx")
         wb.save(xls_path)

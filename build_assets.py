@@ -137,7 +137,7 @@ def load_sheet(xls_path, sheet_name):
             import xlrd
         except ImportError:
             print(c(RED, "\n  ERROR: xlrd is required to read .xls files."))
-            print(c(DIM,  "    Run:  pip install xlrd==1.2.0"))
+            print(c(DIM,  "    Run:  pip install xlrd==2.0.2"))
             sys.exit(1)
         wb = xlrd.open_workbook(xls_path)
         if sheet_name not in wb.sheet_names():
