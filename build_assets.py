@@ -36,6 +36,8 @@ import sys
 from collections import defaultdict
 from datetime import datetime, date
 
+from update_acb import parse_sheet_date
+
 try:
     from t3_colors import c, DIM, CYAN, GREEN, YELLOW, RED, configure_utf8_stdio
 except ImportError:
@@ -76,29 +78,29 @@ def load_account_periods(config_path):
 
 # ── Date / number helpers ─────────────────────────────────────────────────────
 
-DATE_FORMATS = ["%Y-%b-%d", "%Y-%m-%d", "%d/%m/%Y", "%m/%d/%Y"]
+TRANSACTION_LABELS = ("Buy", "Sell", "ROC")
 
-def parse_date(val):
-    """Try to parse a cell value as a date. Returns date or None."""
-    if isinstance(val, (datetime, date)):
-        return val.date() if isinstance(val, datetime) else val
-    if isinstance(val, float):
+def _txn_label(row, col_txn=1):
+    val = row[col_txn] if len(row) > col_txn else None
+    return str(val).strip() if val is not None else ""
+
+def _cell_ref(col_idx, row_idx):
+    if 0 <= col_idx < 26:
+        return f"{chr(ord('A') + col_idx)}{row_idx}"
+    return f"col{col_idx + 1}row{row_idx}"
+
+def validate_sheet_dates(rows, col_date=0):
+    """Return invalid-date messages for Buy/Sell/ROC rows in the ACB sheet."""
+    errors = []
+    for row_idx, row in enumerate(rows, start=1):
+        if _txn_label(row) not in TRANSACTION_LABELS:
+            continue
+        raw = row[col_date] if len(row) > col_date else None
         try:
-            import xlrd
-            # datemode 0 = Windows 1900-epoch (correct for all modern .xls files)
-            # .xlsx files never produce float dates here (openpyxl returns date objects)
-            t = xlrd.xldate_as_tuple(val, 0)
-            return date(t[0], t[1], t[2])
-        except Exception:
-            pass
-    if isinstance(val, str):
-        val = val.strip()
-        for fmt in DATE_FORMATS:
-            try:
-                return datetime.strptime(val, fmt).date()
-            except ValueError:
-                pass
-    return None
+            parse_sheet_date(raw, _cell_ref(col_date, row_idx))
+        except ValueError as ex:
+            errors.append(str(ex))
+    return errors
 
 def parse_number(val):
     """Return float from a cell value, or None."""
@@ -163,13 +165,13 @@ def build_share_balance_map(rows, col_date, col_txn=1, col_shares=3):
     """
     balance = 0.0
     result  = []  # list of (date, balance_after_this_row)
-    for row in rows:
+    for row_idx, row in enumerate(rows, start=1):
         if len(row) <= max(col_date, col_txn, col_shares):
             continue
-        d = parse_date(row[col_date])
-        if d is None:
+        txn = _txn_label(row, col_txn)
+        if txn not in TRANSACTION_LABELS:
             continue
-        txn = str(row[col_txn]).strip() if row[col_txn] is not None else ""
+        d = parse_sheet_date(row[col_date], _cell_ref(col_date, row_idx))
         shares_val = parse_number(row[col_shares]) or 0.0
         if txn == "Buy":
             balance = round(balance + shares_val, 4)
@@ -204,7 +206,12 @@ def get_share_balance_on_date(rows, target_date, col_date, col_share, fund=""):
     # Cross-check against cached col G value if available
     if best_share is not None and best_row_idx is not None:
         # Find the actual spreadsheet row that corresponds to best_row_idx
-        data_rows = [row for row in rows if len(row) > col_date and parse_date(row[col_date]) is not None]
+        data_rows = []
+        for row in rows:
+            if len(row) <= max(col_date, 1, 3):
+                continue
+            if _txn_label(row) in TRANSACTION_LABELS:
+                data_rows.append(row)
         if best_row_idx < len(data_rows):
             cached = parse_number(data_rows[best_row_idx][col_share]) if len(data_rows[best_row_idx]) > col_share else None
             if cached is not None and abs(cached - best_share) > 0.001:
@@ -426,6 +433,13 @@ def main():
             print(c(RED, f"  ERROR: Sheet '{fund}' not found in {os.path.basename(xls_path)}"))
             print(c(DIM,    f"         Available sheets: {available}"))
             print(c(DIM,    f"         Sheet name must match fund ticker exactly."))
+            sys.exit(1)
+
+        date_errors = validate_sheet_dates(rows, col_date)
+        if date_errors:
+            print(c(RED, f"  ERROR [{fund}]: Invalid date(s) in ACB sheet column A — aborting."))
+            for msg in date_errors:
+                print(c(DIM, f"         {msg}"))
             sys.exit(1)
 
         # Build date → shares map

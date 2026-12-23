@@ -748,7 +748,13 @@ def generate_t3_html(config_path, year_override=None, funds_override=None):
         cfg["tax_year"] = year_override
         ct3._set_derived_paths(cfg, year_override)
     year     = cfg["tax_year"]
-    funds    = ct3.load_distributions(cfg["dist_dir"])
+    if funds_override:
+        selected_funds = list(funds_override)
+    elif cfg.get("funds"):
+        selected_funds = cfg["funds"]
+    else:
+        selected_funds = None
+    funds    = ct3.load_distributions(cfg["dist_dir"], selected_funds=selected_funds)
 
     # Filter to only the requested funds
     if funds_override:
@@ -1121,7 +1127,9 @@ def main():
         if args.export:
             _do_export(args)
     else:
-        run_step(args.step, args)
+        rc = run_step(args.step, args)
+        if rc != 0:
+            sys.exit(rc)
         if args.export and args.step == 4:
             _do_export(args)
         elif args.export and args.step != 4:

@@ -135,12 +135,16 @@ def parse_date(s):
 
 # ── Load distributions ────────────────────────────────────────────────────────
 
-def load_distributions(dist_dir):
+def load_distributions(dist_dir, selected_funds=None):
     """
     Returns dict: fund_name -> list of distribution dicts.
     Each dict has at minimum: recordDate (date), paymentDate (date), total (float),
     plus component fields.
+
+    If selected_funds is provided, missing/unparseable dates are fatal for
+    selected funds and ignored (with warning) for unselected funds.
     """
+    selected = set(selected_funds) if selected_funds else None
     funds = {}
     for path in sorted(glob.glob(os.path.join(dist_dir, "*.json"))):
         data = load_json(path)
@@ -148,14 +152,21 @@ def load_distributions(dist_dir):
         dists = []
         for d in data.get("distributions", []):
             parsed = dict(d)
-            parsed["recordDate"]  = parse_date(d.get("recordDate"))
-            parsed["paymentDate"] = parse_date(d.get("paymentDate"))
+            raw_record = d.get("recordDate")
+            raw_payment = d.get("paymentDate")
+            parsed["recordDate"]  = parse_date(raw_record)
+            parsed["paymentDate"] = parse_date(raw_payment)
             if parsed["recordDate"] is None or parsed["paymentDate"] is None:
+                if selected is None or name in selected:
+                    raise ValueError(
+                        f"Invalid date(s) in selected fund '{name}': "
+                        f"recordDate={raw_record!r}, paymentDate={raw_payment!r}"
+                    )
                 print(c(YELLOW,
                         f"  WARNING: Skipping distribution in {os.path.basename(path)}"
                         f" — missing or unparseable date"
-                        f" (recordDate={d.get('recordDate')!r}, "
-                        f"paymentDate={d.get('paymentDate')!r})"))
+                        f" (recordDate={raw_record!r}, "
+                        f"paymentDate={raw_payment!r})"))
                 continue
             dists.append(parsed)
         funds[name] = dists
@@ -381,7 +392,17 @@ def main():
         sys.exit(1)
 
     print(f"Loading distributions from: {dist_dir}")
-    funds = load_distributions(dist_dir)
+    if args.funds:
+        selected_funds = args.funds
+    elif cfg.get("funds"):
+        selected_funds = cfg["funds"]
+    else:
+        selected_funds = None
+    try:
+        funds = load_distributions(dist_dir, selected_funds=selected_funds)
+    except ValueError as ex:
+        print(f"ERROR: {ex}")
+        sys.exit(1)
     if args.funds:
         unknown = [f for f in args.funds if f not in funds]
         if unknown:

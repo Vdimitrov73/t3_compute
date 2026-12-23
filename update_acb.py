@@ -94,6 +94,53 @@ def parse_date(val):
         return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
     raise ValueError(f"Cannot parse date: {val!r}")
 
+def parse_sheet_date(val, cell_ref=None):
+    """Strictly parse an ACB sheet date cell into a datetime.date.
+
+    Accepts Excel date cells (date/datetime or numeric Excel serial),
+    YYYY-MM-DD, and YYYY-Mon-DD. Rejects everything else, including trailing
+    text, with a ValueError naming the cell.
+    """
+    label = f"cell {cell_ref}" if cell_ref else "cell"
+
+    def _invalid():
+        return ValueError(
+            f"Invalid date in {label}: {val!r} "
+            f"(expected Excel date, YYYY-MM-DD, or YYYY-Mon-DD)"
+        )
+
+    if isinstance(val, datetime):
+        return val.date()
+    if isinstance(val, date):
+        return val
+    if isinstance(val, bool):
+        raise _invalid()
+    if isinstance(val, (int, float)):
+        try:
+            from openpyxl.utils.datetime import from_excel
+            dt = from_excel(val)
+            if isinstance(dt, datetime):
+                return dt.date()
+        except Exception:
+            pass
+        raise _invalid()
+    if isinstance(val, str):
+        m = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", val)
+        if m:
+            try:
+                return date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+            except ValueError:
+                pass
+        m = re.fullmatch(r"(\d{4})-([A-Za-z]{3})-(\d{2})", val)
+        if m:
+            month = MONTH_MAP.get(m.group(2).lower())
+            if month is not None:
+                try:
+                    return date(int(m.group(1)), month, int(m.group(3)))
+                except ValueError:
+                    pass
+    raise _invalid()
+
 def format_date_str(d):
     """Format a date as YYYY-MMM-DD string for Excel."""
     months = ["Jan","Feb","Mar","Apr","May","Jun",
@@ -237,6 +284,19 @@ def find_last_data_row(ws):
             last = r
     return last
 
+def find_invalid_sheet_dates(ws):
+    """Return invalid-date messages for column A on Buy/Sell/ROC rows."""
+    errors = []
+    for r in range(2, ws.max_row + 1):
+        txn = ws.cell(r, 2).value
+        if txn is None or str(txn).strip() not in ("Buy", "Sell", "ROC"):
+            continue
+        try:
+            parse_sheet_date(ws.cell(r, 1).value, f"A{r}")
+        except ValueError as ex:
+            errors.append(str(ex))
+    return errors
+
 def get_sheet_roc_rows(ws, last_data_row):
     """Return set of (date_obj, amount) tuples for existing ROC rows."""
     existing = set()
@@ -244,7 +304,7 @@ def get_sheet_roc_rows(ws, last_data_row):
         txn = ws.cell(r, 2).value
         if txn and str(txn).strip() == "ROC":
             try:
-                d   = parse_date(ws.cell(r, 1).value)
+                d   = parse_sheet_date(ws.cell(r, 1).value, f"A{r}")
                 amt = ws.cell(r, 3).value
                 if amt is not None:
                     existing.add((d, round(float(amt), 7)))
@@ -262,7 +322,7 @@ def find_insertion_row(ws, target_date, last_data_row):
     insert_after = 1  # default: after header
     for r in range(2, last_data_row + 1):
         try:
-            d = parse_date(ws.cell(r, 1).value)
+            d = parse_sheet_date(ws.cell(r, 1).value, f"A{r}")
             if d <= target_date:
                 insert_after = r
         except Exception:
@@ -516,6 +576,14 @@ Examples:
             continue
 
         ws = wb[fund]
+        invalid_dates = find_invalid_sheet_dates(ws)
+        if invalid_dates:
+            print(c(RED, f"  WARNING [{fund}]: Invalid date(s) in ACB sheet column A — skipping sheet."))
+            for msg in invalid_dates:
+                print(c(YELLOW, f"           {msg}"))
+            total_warned += 1
+            continue
+
         last_data_row  = find_last_data_row(ws)
 
         overrides = find_manual_overrides(ws, last_data_row)

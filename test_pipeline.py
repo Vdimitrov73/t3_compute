@@ -1562,6 +1562,310 @@ class TestExitCodes(unittest.TestCase):
         self.assertIn("Sheet 'VBAL' not found", output)
         self.assertNotIn("Nothing to do", output)
 
+    # ── H3: invalid distribution dates ────────────────────────────────────────
+
+    def _write_t3_fixture(self, config_funds, distributions):
+        base = os.path.join(self.tmpdir, "data")
+        root = os.path.join(base, "2025")
+        dist_dir = os.path.join(root, "distributions")
+        assets_dir = os.path.join(root, "assets")
+        os.makedirs(dist_dir, exist_ok=True)
+        os.makedirs(assets_dir, exist_ok=True)
+        for fund, dists in distributions.items():
+            with open(os.path.join(dist_dir, f"{fund}.json"), "w", encoding="utf-8") as f:
+                json.dump(dist_json(fund, dists), f)
+        asset_data = {"account": "Test"}
+        for fund in distributions:
+            asset_data[fund] = [{"date": "2025-04-01", "ownedShares": 100.0}]
+        with open(os.path.join(assets_dir, "Test_2025.json"), "w", encoding="utf-8") as f:
+            json.dump(asset_data, f)
+        cfg = {
+            "tax_year": "2025",
+            "base_dir": base,
+            "funds": config_funds,
+            "tax_rates": {
+                "eligible_div_grossup":        1.38,
+                "eligible_div_tax_credit":     0.150198,
+                "non_eligible_div_grossup":    1.15,
+                "non_eligible_div_tax_credit": 0.090301,
+            },
+        }
+        config_path = os.path.join(self.tmpdir, "config.json")
+        with open(config_path, "w", encoding="utf-8") as f:
+            json.dump(cfg, f)
+        return config_path, root
+
+    def _run_compute_main(self, config_path, funds_override=None):
+        import compute_t3
+        import io
+        from contextlib import redirect_stdout
+
+        argv = ["compute_t3.py", "--config", config_path]
+        if funds_override:
+            argv += ["--funds"] + list(funds_override)
+        buf = io.StringIO()
+        exit_code = 0
+        with redirect_stdout(buf):
+            with patch("sys.argv", argv):
+                try:
+                    compute_t3.main()
+                except SystemExit as e:
+                    exit_code = e.code or 0
+        return buf.getvalue(), exit_code
+
+    def test_compute_t3_selected_fund_missing_payment_date_exits_1(self):
+        """Selected fund with missing paymentDate must exit 1 before writing results."""
+        import run_t3
+        config_path, root = self._write_t3_fixture(["VBAL"], {"VBAL": [
+            dist_entry("2025-04-01", 0.10, returnOfCapital=0.10),
+            {"recordDate": "2025-07-01", "total": 0.20, "returnOfCapital": 0.20},
+        ]})
+        output, code = self._run_compute_main(config_path)
+        self.assertEqual(code, 1)
+        self.assertIn("ERROR", output)
+        self.assertIn("VBAL", output)
+        self.assertIn("recordDate='2025-07-01'", output)
+        self.assertIn("paymentDate=None", output)
+        self.assertFalse(os.path.exists(os.path.join(root, "T3_results_2025.txt")))
+        error_msg = next(l[len("ERROR: "):].strip() for l in output.splitlines()
+                         if l.startswith("ERROR: "))
+        with self.assertRaises(ValueError) as cm:
+            run_t3.generate_t3_html(config_path)
+        self.assertEqual(str(cm.exception), error_msg)
+        self.assertFalse(os.path.exists(os.path.join(root, "T3_2025.html")))
+
+    def test_compute_t3_selected_fund_bad_payment_date_exits_1(self):
+        """Selected fund with unparseable paymentDate must exit 1 and match export error."""
+        import run_t3
+        config_path, root = self._write_t3_fixture(["VBAL"], {"VBAL": [
+            {"recordDate": "2025-04-01", "paymentDate": "04/15/2025",
+             "total": 0.10, "returnOfCapital": 0.10},
+        ]})
+        output, code = self._run_compute_main(config_path)
+        self.assertEqual(code, 1)
+        self.assertIn("VBAL", output)
+        self.assertIn("recordDate='2025-04-01'", output)
+        self.assertIn("paymentDate='04/15/2025'", output)
+        self.assertFalse(os.path.exists(os.path.join(root, "T3_results_2025.txt")))
+        error_msg = next(l[len("ERROR: "):].strip() for l in output.splitlines()
+                         if l.startswith("ERROR: "))
+        with self.assertRaises(ValueError) as cm:
+            run_t3.generate_t3_html(config_path)
+        self.assertEqual(str(cm.exception), error_msg)
+
+    def test_compute_t3_selected_fund_missing_or_bad_record_date_exits_1(self):
+        """Missing or unparseable recordDate in selected fund also exits 1."""
+        for label, raw_record in (("missing", None), ("bad", "2025/04/01")):
+            with self.subTest(label=label):
+                config_path, root = self._write_t3_fixture(["VBAL"], {"VBAL": [
+                    {"recordDate": raw_record, "paymentDate": "2025-04-15",
+                     "total": 0.10, "returnOfCapital": 0.10},
+                ]})
+                output, code = self._run_compute_main(config_path)
+                self.assertEqual(code, 1)
+                self.assertIn("VBAL", output)
+                self.assertIn(f"recordDate={raw_record!r}", output)
+                self.assertIn("paymentDate='2025-04-15'", output)
+                self.assertFalse(os.path.exists(os.path.join(root, "T3_results_2025.txt")))
+
+    def test_compute_t3_unselected_fund_invalid_date_does_not_block(self):
+        """Invalid date in an unselected fund must not block compute or HTML export."""
+        import run_t3
+        config_path, root = self._write_t3_fixture(["VBAL"], {
+            "VBAL": [dist_entry("2025-04-01", 0.10, returnOfCapital=0.10)],
+            "OLD":  [{"recordDate": "2025-04-01", "total": 0.50, "returnOfCapital": 0.50}],
+        })
+        output, code = self._run_compute_main(config_path)
+        self.assertEqual(code, 0)
+        self.assertNotIn("ERROR", output)
+        self.assertIn("Loaded 1 fund(s): VBAL", output)
+        self.assertTrue(os.path.exists(os.path.join(root, "T3_results_2025.txt")))
+        html_path = run_t3.generate_t3_html(config_path)
+        self.assertTrue(os.path.exists(html_path))
+
+        # Explicit override selecting OLD must fail, same as config selection.
+        output2, code2 = self._run_compute_main(config_path, funds_override=["OLD"])
+        self.assertEqual(code2, 1)
+        self.assertIn("OLD", output2)
+        self.assertIn("paymentDate=None", output2)
+        with self.assertRaises(ValueError):
+            run_t3.generate_t3_html(config_path, funds_override=["OLD"])
+
+    def test_run_t3_step_exits_nonzero_when_run_step_returns_nonzero(self):
+        """CLI --step N must propagate a nonzero run_step() return as exit status."""
+        import run_t3
+        import io
+        from contextlib import redirect_stdout
+
+        buf = io.StringIO()
+        exit_code = None
+        with redirect_stdout(buf):
+            with patch("run_t3.run_step", return_value=1) as mock_step:
+                with patch("run_t3.ensure_config_template", return_value=None):
+                    with patch("run_t3._do_export") as mock_export:
+                        with patch("sys.argv", ["run_t3.py", "--step", "4", "--export"]):
+                            try:
+                                run_t3.main()
+                            except SystemExit as e:
+                                exit_code = e.code
+        self.assertEqual(exit_code, 1)
+        self.assertEqual(mock_step.call_count, 1)
+        self.assertFalse(mock_export.called)
+
+    # ── H2: shared strict sheet date parser ───────────────────────────────────
+
+    def _run_update_acb_main(self, config):
+        import update_acb
+        import io
+        from contextlib import redirect_stdout
+
+        buf = io.StringIO()
+        exit_code = 0
+        with redirect_stdout(buf):
+            with patch("update_acb.load_config", return_value=config):
+                with patch("sys.argv", ["update_acb.py"]):
+                    try:
+                        update_acb.main()
+                    except SystemExit as e:
+                        exit_code = e.code or 0
+        return buf.getvalue(), exit_code
+
+    def test_update_acb_invalid_sheet_dates_skip_sheet_exit_2(self):
+        """Invalid column A dates on Buy/Sell/ROC rows skip sheet before mutation."""
+        import update_acb
+        from openpyxl import load_workbook
+
+        for idx, bad in enumerate(["2025/01/15", "01/02/2025", "2025-01-15abc"]):
+            with self.subTest(bad=bad):
+                d = os.path.join(self.tmpdir, f"step2_{idx}")
+                dist_dir = os.path.join(d, "distributions")
+                os.makedirs(dist_dir)
+                wb = make_acb_workbook("VBAL", [(bad, "Buy", 30.0, 100)])
+                ws = wb["VBAL"]
+                for r in range(2, ws.max_row + 1):
+                    update_acb.write_formulas(ws, r, None)
+                xls_path = os.path.join(d, "acb.xlsx")
+                wb.save(xls_path)
+                with open(os.path.join(dist_dir, "VBAL.json"), "w") as f:
+                    json.dump(dist_json("VBAL", [
+                        dist_entry("2025-04-01", 0.18885, returnOfCapital=0.00036)
+                    ]), f)
+                config = {
+                    "tax_year": "2025", "year": "2025", "base_dir": d,
+                    "acb_spreadsheet": xls_path, "funds": ["VBAL"],
+                    "dist_dir": dist_dir,
+                    "col_indices": {"date": 0, "share_balance": 6},
+                }
+                output, code = self._run_update_acb_main(config)
+                self.assertEqual(code, 2)
+                self.assertIn("WARNING", output)
+                self.assertIn("A2", output)
+                self.assertIn(bad, output)
+                self.assertNotIn("INSERTED", output)
+                wb2 = load_workbook(xls_path)
+                ws2 = wb2["VBAL"]
+                self.assertEqual(ws2.max_row, 2)
+                self.assertEqual(ws2.cell(2, 1).value, bad)
+
+    def test_build_assets_invalid_sheet_dates_exit_1_before_writing(self):
+        """Invalid column A dates on Buy/Sell/ROC rows exit 1 without writing/deleting."""
+        for idx, bad in enumerate(["2025/01/15", "01/02/2025", "2025-01-15abc"]):
+            with self.subTest(bad=bad):
+                d = os.path.join(self.tmpdir, f"step3_{idx}")
+                dist_dir = os.path.join(d, "distributions")
+                assets_dir = os.path.join(d, "assets")
+                os.makedirs(dist_dir)
+                os.makedirs(assets_dir)
+                marker = os.path.join(assets_dir, "Stale_2025.json")
+                with open(marker, "w") as f:
+                    json.dump({"account": "Stale"}, f)
+                wb = make_acb_workbook("VBAL", [(bad, "Buy", 30.0, 100)])
+                xls_path = os.path.join(d, "acb.xlsx")
+                wb.save(xls_path)
+                with open(os.path.join(dist_dir, "VBAL.json"), "w") as f:
+                    json.dump(dist_json("VBAL", [
+                        dist_entry("2025-04-01", 0.18885, returnOfCapital=0.00036)
+                    ]), f)
+                output, code = self._run_build_assets_main(
+                    xls_path, dist_dir, assets_dir, ["VBAL"])
+                self.assertEqual(code, 1)
+                self.assertIn("ERROR", output)
+                self.assertIn("A2", output)
+                self.assertIn(bad, output)
+                self.assertNotIn("Removed stale asset JSON", output)
+                self.assertEqual(os.listdir(assets_dir), ["Stale_2025.json"])
+
+    def test_shared_strict_sheet_date_parser_valid_formats_agree(self):
+        """Steps 2 and 3 share the strict parser; valid formats parse identically."""
+        import update_acb
+        import build_assets
+        from openpyxl import load_workbook
+
+        self.assertIs(build_assets.parse_sheet_date, update_acb.parse_sheet_date)
+        valid_values = [
+            date(2025, 1, 15),
+            datetime(2025, 1, 15, 0, 0),
+            "2025-01-15",
+            "2025-Jan-15",
+        ]
+        for val in valid_values:
+            self.assertEqual(update_acb.parse_sheet_date(val, "A2"), date(2025, 1, 15))
+            self.assertEqual(build_assets.parse_sheet_date(val, "A2"), date(2025, 1, 15))
+        for bad in ("2025/01/15", "01/02/2025", "2025-01-15abc",
+                    "2025-Jan-15 trailing", "2025-Jan-5", "2025-1-5",
+                    "2025-02-30", None, ""):
+            with self.assertRaises(ValueError) as cm:
+                update_acb.parse_sheet_date(bad, "A7")
+            self.assertIn("A7", str(cm.exception))
+
+        for idx, val in enumerate(valid_values):
+            with self.subTest(val=repr(val)):
+                # Step 2 accepts the date and places ROC after the Buy row
+                d2 = os.path.join(self.tmpdir, f"valid_step2_{idx}")
+                dist2 = os.path.join(d2, "distributions")
+                os.makedirs(dist2)
+                wb = make_acb_workbook("VBAL", [(val, "Buy", 30.0, 100)])
+                ws = wb["VBAL"]
+                update_acb.write_formulas(ws, 2, None)
+                xls2 = os.path.join(d2, "acb.xlsx")
+                wb.save(xls2)
+                with open(os.path.join(dist2, "VBAL.json"), "w") as f:
+                    json.dump(dist_json("VBAL", [
+                        dist_entry("2025-04-01", 0.18885, returnOfCapital=0.00036)
+                    ]), f)
+                config = {
+                    "tax_year": "2025", "year": "2025", "base_dir": d2,
+                    "acb_spreadsheet": xls2, "funds": ["VBAL"],
+                    "dist_dir": dist2,
+                    "col_indices": {"date": 0, "share_balance": 6},
+                }
+                output2, code2 = self._run_update_acb_main(config)
+                self.assertEqual(code2, 0, output2)
+                ws2 = load_workbook(xls2)["VBAL"]
+                self.assertEqual(ws2.cell(2, 2).value, "Buy")
+                self.assertEqual(ws2.cell(3, 2).value, "ROC")
+                self.assertEqual(ws2.cell(3, 1).value, "2025-Apr-01")
+
+                # Step 3 accepts the same date and computes 100 shares
+                d3 = os.path.join(self.tmpdir, f"valid_step3_{idx}")
+                dist3 = os.path.join(d3, "distributions")
+                assets3 = os.path.join(d3, "assets")
+                os.makedirs(dist3)
+                os.makedirs(assets3)
+                wb3 = make_acb_workbook("VBAL", [(val, "Buy", 30.0, 100)])
+                xls3 = os.path.join(d3, "acb.xlsx")
+                wb3.save(xls3)
+                with open(os.path.join(dist3, "VBAL.json"), "w") as f:
+                    json.dump(dist_json("VBAL", [
+                        dist_entry("2025-04-01", 0.18885, returnOfCapital=0.00036)
+                    ]), f)
+                output3, code3 = self._run_build_assets_main(
+                    xls3, dist3, assets3, ["VBAL"])
+                self.assertEqual(code3, 0, output3)
+                with open(os.path.join(assets3, "Test_2025.json"), encoding="utf-8") as f:
+                    data = json.load(f)
+                self.assertEqual(data["VBAL"][0]["ownedShares"], 100.0)
+
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # First-Run Setup Wizard
