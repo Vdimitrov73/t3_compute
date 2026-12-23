@@ -3,6 +3,24 @@
 All notable changes to T3 Compute are listed here, newest first.
 
 ---
+## v1.6.6 — 2026-12-22
+**Fixed**
+- parse_t3_pdfs: PERCENT-mode cash/non-cash conversion fixed in both the PDF
+  and XLS Step 1 parsers, preventing cash capital gains from being
+  misclassified as phantom distributions
+- build_assets: stale `*_{year}.json` files in `assets/` are removed on
+  Step 3 reruns, sanitized account-name collisions are detected and exit 1,
+  and compute_t3 filters Step 4 to the configured funds
+- update_acb: added `find_manual_overrides` so Step 2 detects and skips
+  manually edited ACB formula cells instead of overwriting them; same-date,
+  same-sign ROC rows are summed; missing JSONs or sheets now exit with
+  warning code 2
+- t3_gui: GUI fund filter inputs are upper-cased
+- compute_t3: added verified 2026 CRA dividend rates to `KNOWN_RATES`
+- install/docs: minimum Python requirement raised to 3.10+, stale `xlrd`
+  install hint corrected, and the ACB spreadsheet settlement-date requirement
+  is documented
+
 ## v1.6.5 — 2026-12-22
 **Fixed**
 - configure_utf8_stdio (t3_colors) called from every entry point reconfigures
