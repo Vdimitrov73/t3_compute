@@ -40,7 +40,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Common Pitfalls
 - Step 2 creates ACB backup but **never** modifies formulas — only data rows
-- `--funds` filter applies to all steps when specified
+- `--funds` applies to Steps 1, 2 and 4; Step 3 rejects it
 - Frozen exe config is in `Documents\T3Compute\` — not current directory
 - Configuration loading differs between script and frozen exe modes
 

@@ -3,6 +3,41 @@
 All notable changes to T3 Compute are listed here, newest first.
 
 ---
+## v1.6.7 — 2026-12-23
+**Fixed**
+- parse_t3_pdfs: multi-page PDF distributions are identified by header number
+  and record date, keeping same-date distributions on separate pages apart
+  while still merging repeated headers with matching number and date
+- parse_t3_pdfs: cash and non-cash rows are read as dollars per unit in both
+  RATE and PERCENT methods; only box rows use percentages in PERCENT mode, and
+  a cash + non-cash total mismatch now emits a warning (Step 1 exit 2)
+- parse_t3_pdfs: for XLS files (2024 and earlier), every non-cash amount now
+  raises ACB, in both RATE and PERCENT files; the ACB helper and console
+  summary fall back to `nonCashCapitalGains` when `_nonCashAmount` is absent
+- build_assets: Step 3 rejects `--funds`, fails with exit 1 before writing
+  assets when distribution JSONs or fund sheets are missing, validates ACB
+  column A dates strictly, and writes asset files atomically (preserving the
+  existing file on write failure)
+- run_t3: `--funds` applies to Steps 1, 2 and 4 (Step 3 rejects it);
+  `--step` exits nonzero when a step returns a nonzero code; HTML export
+  applies the configured fund list and selected-fund date validation
+- compute_t3: selected funds with missing or unparseable `recordDate` or
+  `paymentDate` now fail with exit 1; invalid dates in unselected funds are
+  still warned and skipped
+- update_acb: Step 2 validates ACB column A dates with the shared strict date
+  parser (Excel dates, `YYYY-MM-DD`, `YYYY-Mon-DD`), skips sheets with invalid
+  dates and exits 2; blank F–J formula cells on Buy/Sell/ROC rows are no
+  longer treated as manual overrides and are filled without touching styles
+
+**Known limitations**
+- Boxes 24, 30 and 33 are not reported
+- Row insertion does not update references from other sheets
+- Step 4 does not flag assets written with share balance warnings
+- If Step 3 fails, Step 4 and HTML export still use the asset files from the
+  last successful run
+- `--all --funds` still needs distribution data for every configured fund,
+  because Step 3 processes all of them
+
 ## v1.6.6 — 2026-12-22
 **Fixed**
 - parse_t3_pdfs: PERCENT-mode cash/non-cash conversion fixed in both the PDF
@@ -16,7 +51,6 @@ All notable changes to T3 Compute are listed here, newest first.
   same-sign ROC rows are summed; missing JSONs or sheets now exit with
   warning code 2
 - t3_gui: GUI fund filter inputs are upper-cased
-- compute_t3: added verified 2026 CRA dividend rates to `KNOWN_RATES`
 - install/docs: minimum Python requirement raised to 3.10+, stale `xlrd`
   install hint corrected, and the ACB spreadsheet settlement-date requirement
   is documented

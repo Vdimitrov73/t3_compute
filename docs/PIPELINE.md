@@ -1,5 +1,10 @@
 # Pipeline Steps Explained
 
+## Fund Selection (`--funds`)
+
+The `--funds` filter applies to Steps 1, 2 and 4. Step 3 rejects `--funds` and
+always processes all configured funds.
+
 ## Step 1 — Parse T3 Source Files
 
 Download the CDS T3 statements for your funds from:
@@ -12,6 +17,10 @@ Save as `<FUND>_T3_<year>.pdf` in `<base_dir>\<year>\` (e.g. `VBAL_T3_2025.pdf`)
 Save as `<FUND>_T3_<year>.xls` in `<base_dir>\<year>\` (e.g. `VBAL_T3_2024.xls`)
 
 The correct parser is selected automatically based on `tax_year` in `config.json`.
+
+Cash and non-cash distribution rows (`Total Cash Distribution` and
+`Total Non Cash Distribution`) are dollar amounts per unit in both RATE and
+PERCENT calculation methods; only box rows are percentages in PERCENT mode.
 
 **Output:**
 - `<base_dir>\<year>\distributions\<FUND>.json` — per-unit distribution
@@ -48,6 +57,10 @@ Run this once when CDS releases the T3 PDFs (usually February).
 - Verifies formula integrity and rolls back automatically if anything fails
 - Only touches rows within the configured `tax_year` — prior year data
   is never modified
+
+**Accepted column A date formats:** Excel date cells (date/datetime values or
+numeric Excel serial numbers), `YYYY-MM-DD`, or `YYYY-Mon-DD`. Step 2 and
+Step 3 reject other formats and dates with trailing text on Buy/Sell/ROC rows.
 
 Use `--dry-run` to preview exactly what would be inserted before committing:
 

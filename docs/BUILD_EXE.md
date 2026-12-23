@@ -39,7 +39,7 @@ trusts automatically.
 
 ### Prerequisites
 
-- Python 3.9 or later installed and on your PATH
+- Python 3.10 or later installed and on your PATH
 - The t3_compute source code (clone or download the ZIP from GitLab)
 
 ### Step 1 — Install PyInstaller and dependencies
